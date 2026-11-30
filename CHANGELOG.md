@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - **On-Demand Lazy-Loaded Icon Sets**: Split optional icon packs (`lucide`, `heroicons`, `feather`, `fontawesome`, `material`) into standalone chunks under `dist/icons/*.js` sharing the app's React runtime, keeping only the lightweight built-in default icons in `renderer.js` and loading alternate packs dynamically when selected.
 - **Production & Web Build Scripts**: Added `npm run build:prod` (minified, no sourcemaps) and `npm run build:web` (opt-in `--with-pyodide` for browser-only deployments), and updated all `package*` and `publish` scripts to build in production mode.
 - **Command Palette File Index Caching & Refresh**: Cached indexed project files in `CommandPalette` (60-second TTL, invalidated when project definitions change) and added a manual refresh button in the palette search header.
+- **Provider Backend Engine / API Flavor**: Added an explicit `engine` field (`ollama`, `lmstudio`, `openai`, `google-gemini`, `custom`) to `LLMProviderConfig` and `ProviderEditorModal`, so cloned or custom Ollama and LM Studio profiles retain full engine-specific metadata (`/api/show`, `/api/v0/models`), `num_ctx`/`num_predict` options, and provider icons.
 
 ### Changed
 - **Production Packaging & Bundle Footprint (−92% `dist/` Size)**: Switched Electron packaging to minified production builds, excluded `*.map` sourcemaps from installers, and made the 13.4 MB Pyodide bundle opt-in (`--with-pyodide`) since desktop builds run Python natively via IPC. Switched `react-feather` to tree-shaken named imports.
@@ -16,11 +17,25 @@ All notable changes to this project will be documented in this file.
 - **Scoped Density Transitions**: Replaced the global `* { transition: padding, margin, gap, border-radius }` rule with a temporary `html.density-transitioning` class active only during density switches to eliminate continuous layout transition overhead.
 - **Optimized Hardware & GPU Telemetry**: Replaced 2-second `nvidia-smi` process spawning with a single persistent `nvidia-smi -l 2` stream (with legacy-driver fallback), cached static GPU metadata on macOS (`system_profiler`) and Windows (`Get-CimInstance` with `wmic` fallback), and automatically paused telemetry polling while the window is minimized or hidden.
 - **Non-Blocking Async File Logging**: Converted `log:write` from synchronous `fs.appendFileSync` to a serialized asynchronous `fs/promises.appendFile` queue and made startup log-retention cleanup asynchronous.
+- **Expanded Local Tokenizer Coverage & Deduplication**: Added tokenizer mappings for Qwen, DeepSeek, Gemma, and Phi models in `tokenizerService.ts`, deduplicated concurrent `from_pretrained` downloads, and added a 5-minute cooldown after failed/offline loads.
+- **Exact OpenAI-Compatible Streaming Token Usage**: Added `stream_options: { include_usage: true }` to streaming chat requests so OpenAI, LM Studio, Ollama, vLLM, and llama.cpp return accurate prompt/completion usage metrics.
+
+### Security
+- **Renderer Sandbox & Content Security Policy**: Enabled `sandbox: true` on Electron's `BrowserWindow` and added a strict Content Security Policy (`CSP`) meta tag to `index.html`.
+- **Canonical Path Containment & IPC Enforcement**: Upgraded `isPathInAllowedBase` to resolve canonical paths via `fs.realpathSync` (including closest-ancestor resolution for new files) with Windows case-insensitive comparison, and enforced it on `project:delete`, `project:open-folder`, `project:install-deps`, and `project:run-script`.
+- **External Link Protocol Validation**: Restricted `setWindowOpenHandler` to open only `http:` and `https:` URLs in the external browser.
+- **Code Snippet Execution Limits**: Routed `python:run` and `nodejs:run` through `runCommand()` to enforce the 60-second process timeout (`SIGTERM`/`SIGKILL`) and 100 KB stdout/stderr cap.
+- **API Client Safeguards**: Added `http:`/`https:` protocol checks, a 30-second request timeout, up to 5 HTTP redirects (`301`/`302`/`303`/`307`/`308`), and a 5 MB response size cap to `api:make-request`.
 
 ### Removed
 - Removed the unused CDN `<script type="importmap">` block from `index.html` and the unused legacy `vite.config.ts` file.
 
 ### Fixed
+- **Google Gemini SDK Integration**: Fixed `fetchModels` to use the configured Settings API key (`getApiKey`) and dynamically list models via `ai.models.list()` (with updated Gemini 2.5/2.0 fallback list); fixed `streamChatCompletionGemini` to iterate the `AsyncGenerator` directly, forward `thinkingConfig` and `abortSignal`, capture `chunk.usageMetadata` and streaming `thought` parts, and safely parse tool call arguments with `try/catch`.
+- **React Rules of Hooks in `ModelSelector`**: Extracted `DetailPill` into a dedicated component so `useTooltipTrigger` is never called inside `.map()`.
+- **Model Switcher Dropdown Subtitle**: Replaced non-existent `model.providerId` with `model.owned_by || provider?.name` in `ChatView.tsx`.
+- **Quoted Terminal Commands in Project Agent**: Switched `project:run-command` from `command.split(' ')` to shell-aware `runShellCommand()` so commands containing quoted arguments (e.g., `git commit -m "fix bug"`) execute reliably.
+- **Toolchain Detection on Windows & JDK**: Updated `detectPythonInterpreters` to match any Windows drive letter (`[A-Za-z]:\\`) instead of only `C:`, and updated `detectJavaCompilers` to capture `stderr` where `java -version` writes its output.
 - **Dev Launch from Electron-Based IDEs**: `esbuild.dev.js` now strips `ELECTRON_RUN_AS_NODE` from the child Electron process environment so `npm run dev` launches properly from terminals inside VS Code or other Electron-based editors.
 
 ## [0.25.0] - 2026-11-23

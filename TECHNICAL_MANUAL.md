@@ -47,14 +47,18 @@ The application separates lightweight global settings (`config` in `settings.jso
 - **Windowed Rendering & Viewport-Lazy Highlighting**: `ChatTranscript` renders a tail-first window of the latest 24 messages with automatic scroll-up pagination and exact scroll-position preservation, while `CodeBlock` defers Prism syntax highlighting via `IntersectionObserver` until code blocks approach the viewport. Completed historical `ToolCallDisplay` entries default to collapsed, and `useSystemStats` is isolated inside a memoized `StatusBar` to prevent periodic whole-app re-renders.
 - For global cross-cutting concerns like notifications and tooltips, React Context is used (`ToastProvider`, `TooltipProvider`).
 
-## 5. Electron IPC (Inter-Process Communication)
+## 5. Electron IPC & Security Model
 
-The renderer process is sandboxed and cannot directly access Node.js APIs. Communication with the main process is handled via IPC:
+The renderer process runs with `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, and a strict Content Security Policy (CSP) defined in `index.html`. Communication with the main process is handled exclusively via IPC:
 
 - `electron/preload.ts` exposes a `window.electronAPI` object to the renderer.
 - This API includes functions like `getSettings`, `saveSettings`, `listSessions`, `getSession`, `saveSession`, `deleteSessions`, `importLegacySessions`, `runPython`, `projectGetFileTree`, `api:make-request`, `detect:toolchains`, `projectRunCommand`, `project:find-file`, `settings:export`, `settings:import`, `updates:check`, and `updates:install`.
-- When a renderer function like `window.electronAPI.projectRunCommand({ projectPath, command })` is called, it sends an IPC message to the main process. The main process's handler for `project:run-command` executes the shell command within the specified project directory and returns the `stdout` and `stderr`.
-- For asynchronous events like system stats or application updates, the main process sends messages to the renderer using `mainWindow.webContents.send()`. The preload script exposes listener functions (e.g., `onUpdateAvailable`, `onUpdateDownloading`, `onUpdateDownloaded`) that allow the renderer to subscribe to these events. Each listener has a corresponding `remove...Listener` function to ensure proper cleanup and prevent memory leaks.
+- **Canonical Path Containment**: All project filesystem and deletion handlers (`project:delete`, `project:open-folder`, `project:install-deps`, `project:run`, `project:run-script`, `project:read-*`, `project:write-*`, `project:run-command`) validate paths through `isPathInAllowedBase`, which resolves canonical paths via `fs.realpathSync` (falling back to the deepest existing ancestor for new files) and applies case-insensitive comparison on Windows.
+- **Execution & Network Safeguards**:
+  - `project:run-command`, `python:run`, and `nodejs:run` enforce a 60-second process timeout (`SIGTERM`/`SIGKILL`) and a 100 KB stdout/stderr cap; `project:run-command` uses shell-aware `runShellCommand()` to preserve quoted arguments.
+  - `api:make-request` restricts requests to `http:`/`https:`, enforces a 30-second timeout, follows up to 5 HTTP redirects, and caps response bodies at 5 MB.
+  - `setWindowOpenHandler` validates external links to allow only `http:` and `https:` protocols before calling `shell.openExternal`.
+- For asynchronous events like system stats or application updates, the main process sends messages to the renderer using `mainWindow.webContents.send()`. The preload script exposes listener functions (e.g., `onUpdateAvailable`, `onUpdateDownloadProgress`, `onUpdateDownloaded`) with corresponding `remove...Listener` helpers to prevent memory leaks.
 
 ## 6. Key Feature Implementation
 
@@ -68,7 +72,7 @@ The renderer process is sandboxed and cannot directly access Node.js APIs. Commu
 2. **Batch IPC & Storage Updates**: Clicking "Delete Selected" invokes `onDeleteMultipleSessions` passed from `App.tsx`. The handler `handleDeleteMultipleSessions` filters `config.sessions` by the set of deleted IDs and automatically shifts `activeSessionId` to the next available session if the currently active session was deleted.
 
 ### Provider & Prompt Duplication / Editing
-1. **Provider Duplication**: Connection settings in `SettingsPanel.tsx` renders a copy button next to every provider. Clicking duplicate triggers `handleDuplicateProvider`, setting `isDuplicateProvider = true` and opening `ProviderEditorModal` with pre-filled title `${name} (Copy)` and unique ID `custom_${Date.now()}`.
+1. **Provider Duplication & Backend Engine Resolution**: Connection settings in `SettingsPanel.tsx` renders a copy button next to every provider. Clicking duplicate triggers `handleDuplicateProvider`, opening `ProviderEditorModal` with pre-filled title `${name} (Copy)`, unique ID `custom_${Date.now()}`, and preserved `engine` flavor (`ollama`, `lmstudio`, `openai`, `google-gemini`, or `custom`). `utils/providerEngine.ts` (`resolveProviderEngine`) ensures cloned and custom Ollama/LM Studio profiles keep full engine-specific metadata (`/api/show`, `/api/v0/models`), `num_ctx`/`num_predict` options, and provider icons.
 2. **Prompt Management**: Predefined Prompts and System Prompts (Personas) support inline editing (`settings` icon) and duplication (`copy` icon). Both trigger `PromptEditorModal` and update state via `handleUpdatePrompt` or `handleUpdateSystemPrompt`.
 
 ### Collapsible Reasoning Accordion & Thinking Control
@@ -139,7 +143,7 @@ The application supports a custom zoom factor (from 50% to 200%) to improve acce
 
 ### Native Tokenization (Local Verification)
 To ensure precise context management, the app performs local tokenization for major model families.
-- **TokenizerService**: A dedicated service (`services/tokenizerService.ts`) wraps `@xenova/transformers`. It downloads and caches optimized WASM tokenizers for Llama, Gemma, Phi, and other families.
+- **TokenizerService**: A dedicated service (`services/tokenizerService.ts`) wraps `@xenova/transformers`. It maps Qwen, DeepSeek, Gemma, Phi, Llama 2/3, Mistral/Mixtral, Claude, and GPT/Gemini models to WASM tokenizers, deduplicates concurrent `from_pretrained` downloads, and applies a 5-minute cooldown after offline/failed loads before falling back to heuristic estimation.
 - **Verified Status**: When a compatible model is detected, the UI displays a "Verified" checkmark in the context ring, indicating that the token count is 100% accurate and calculated locally rather than estimated via heuristics.
 
 ### Lazy-Loaded Icon Sets & Command Palette Caching
@@ -159,9 +163,9 @@ The main process (`electron/main.ts`) monitors system diagnostics with minimal o
 ### Services Deep Dive
 
 - **`llmService.ts`**: Handles all communication with the LLM server.
-  - `fetchModels`: Sends a GET request to the `/models` endpoint.
-  - `streamChatCompletion`: Sends a POST request to `/chat/completions` with `stream: true`. It uses the Fetch API's `ReadableStream` to process chunks of data as they arrive, providing a real-time chat experience.
-  - `generateTextCompletion`: A non-streaming version used for internal tasks like API client generation.
+  - `fetchModels`: Sends a GET request to `/models` (or LM Studio's `/api/v0/models`, Ollama's `/api/show`, or Google Gemini's `ai.models.list()` with curated fallback) dispatched via `resolveProviderEngine(provider)`.
+  - `streamChatCompletion`: Streams responses via SSE with `stream_options: { include_usage: true }` for OpenAI-compatible servers, or iterates `ai.models.generateContentStream()` directly for Google Gemini (mapping `thinkingConfig`, `abortSignal`, streaming `thought` parts, and `usageMetadata`).
+  - `generateTextCompletion`: A non-streaming version used for internal tasks like session title and API client generation.
 - **`logger.ts`**: Implemented as a singleton class. It maintains an in-memory array of log entries and uses a subscriber pattern to notify components (like the `LoggingPanel`) of new logs.
 
 ## 7. Build Process

@@ -39,7 +39,7 @@ The "Settings" tab allows you to configure every aspect of the application. The 
 
 ### Connection & Navigation Sidebar
 - **LM Studio Navigation**: The main vertical sidebar features a dark metallic slate design with a top geometric brand emblem, glowing vertical active view indicators, and a clean uncluttered design without the legacy bottom AI text badge.
-- **Connection Settings**: Select your LLM provider (Ollama, LMStudio, OpenAI, etc.). Add, edit, and delete custom OpenAI-compatible providers. Use the **Duplicate** button (`copy` icon) next to any provider entry to instantly clone a provider configuration.
+- **Connection Settings**: Select your LLM provider (Ollama, LMStudio, OpenAI, Google Gemini, etc.). Add, edit, and delete custom providers and choose their **Backend Engine / API Flavor** (Ollama, LM Studio, OpenAI, Google Gemini, or Generic OpenAI-Compatible) so cloned or remote Ollama/LM Studio servers retain full model metadata and options. Use the **Duplicate** button (`copy` icon) next to any provider entry to instantly clone a provider configuration.
 - **API Keys**: Securely enter and store API keys for providers that require them.
 - **Logging**: Enable or disable saving logs to a file.
 - **Updates**: This section handles application updates (Desktop App only).
