@@ -25,12 +25,14 @@ export interface ThemeOverrides {
 }
 
 export type LLMProviderType = 'openai-compatible' | 'google-gemini';
+export type LLMProviderEngine = 'ollama' | 'lmstudio' | 'openai' | 'google-gemini' | 'custom';
 
 export interface LLMProviderConfig {
   id: string;
   name: string;
   baseUrl: string;
   type: LLMProviderType;
+  engine?: LLMProviderEngine;
   apiKeyName?: string;
   isCustom: boolean;
 }

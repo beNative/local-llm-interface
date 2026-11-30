@@ -1,10 +1,10 @@
 import type { LLMProviderConfig } from './types';
 
 export const DEFAULT_PROVIDERS: LLMProviderConfig[] = [
-  { id: 'ollama', name: 'Ollama', baseUrl: 'http://localhost:11434/v1', type: 'openai-compatible', isCustom: false },
-  { id: 'lmstudio', name: 'LMStudio', baseUrl: 'http://127.0.0.1:1234/v1', type: 'openai-compatible', isCustom: false },
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', type: 'openai-compatible', apiKeyName: 'openAI', isCustom: false },
-  { id: 'google-gemini', name: 'Google Gemini', baseUrl: 'gemini-api', type: 'google-gemini', apiKeyName: 'google', isCustom: false },
+  { id: 'ollama', name: 'Ollama', baseUrl: 'http://localhost:11434/v1', type: 'openai-compatible', engine: 'ollama', isCustom: false },
+  { id: 'lmstudio', name: 'LMStudio', baseUrl: 'http://127.0.0.1:1234/v1', type: 'openai-compatible', engine: 'lmstudio', isCustom: false },
+  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', type: 'openai-compatible', engine: 'openai', apiKeyName: 'openAI', isCustom: false },
+  { id: 'google-gemini', name: 'Google Gemini', baseUrl: 'gemini-api', type: 'google-gemini', engine: 'google-gemini', apiKeyName: 'google', isCustom: false },
 ];
 
 export const APP_NAME = "Local LLM Interface";

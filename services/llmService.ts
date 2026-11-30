@@ -1,8 +1,9 @@
 
 
-import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
+import { GoogleGenAI, GenerateContentResponse, type GenerateContentConfig } from "@google/genai";
 import type { Model, ChatMessage, ChatMessageMetadata, ChatMessageUsage, GenerationConfig, ModelDetails, Config, LLMProviderConfig, ChatMessageContentPart, Tool, ToolCall, ToolResponseMessage } from '../types';
 import { logger } from './logger';
+import { resolveProviderEngine } from '../utils/providerEngine';
 
 /**
  * Extracts all text content from a ChatMessage, handling both plain
@@ -49,7 +50,108 @@ const hashString = (value: string): string => {
 const buildProviderCacheKey = (provider: LLMProviderConfig, apiKeys: Config['apiKeys']): ProviderCacheKey => {
     const apiKey = provider.apiKeyName ? apiKeys?.[provider.apiKeyName] ?? '' : '';
     const apiKeyHash = apiKey ? hashString(apiKey) : '';
-    return [provider.id, provider.type, provider.baseUrl, provider.apiKeyName ?? '', apiKeyHash].join('|');
+    const engine = resolveProviderEngine(provider);
+    return [provider.id, provider.type, engine, provider.baseUrl, provider.apiKeyName ?? '', apiKeyHash].join('|');
+};
+
+const safeParseToolArgs = (rawArgs: string): Record<string, any> => {
+    try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+        }
+        return { value: parsed };
+    } catch (e) {
+        logger.warn(`Failed to parse tool call arguments as JSON, using empty object fallback: ${e instanceof Error ? e.message : String(e)}`);
+        return {};
+    }
+};
+
+const CURATED_GEMINI_MODELS: Model[] = [
+    {
+        id: 'gemini-2.5-flash',
+        name: 'gemini-2.5-flash',
+        object: 'model',
+        created: 0,
+        owned_by: 'google',
+        details: { family: 'gemini', context_length: 1048576 },
+    },
+    {
+        id: 'gemini-2.5-pro',
+        name: 'gemini-2.5-pro',
+        object: 'model',
+        created: 0,
+        owned_by: 'google',
+        details: { family: 'gemini', context_length: 1048576 },
+    },
+    {
+        id: 'gemini-2.0-flash',
+        name: 'gemini-2.0-flash',
+        object: 'model',
+        created: 0,
+        owned_by: 'google',
+        details: { family: 'gemini', context_length: 1048576 },
+    },
+    {
+        id: 'gemini-1.5-flash',
+        name: 'gemini-1.5-flash',
+        object: 'model',
+        created: 0,
+        owned_by: 'google',
+        details: { family: 'gemini', context_length: 1048576 },
+    },
+    {
+        id: 'gemini-1.5-pro',
+        name: 'gemini-1.5-pro',
+        object: 'model',
+        created: 0,
+        owned_by: 'google',
+        details: { family: 'gemini', context_length: 2097152 },
+    },
+];
+
+const buildGeminiGenerateConfig = (
+    generationConfig?: GenerationConfig,
+    systemInstruction?: string,
+    tools?: Tool[],
+    abortSignal?: AbortSignal
+): GenerateContentConfig => {
+    const config: GenerateContentConfig = {};
+
+    if (generationConfig?.temperature !== undefined) config.temperature = generationConfig.temperature;
+    if (generationConfig?.topP !== undefined) config.topP = generationConfig.topP;
+    if (generationConfig?.topK !== undefined) config.topK = generationConfig.topK;
+    if (generationConfig?.maxTokens !== undefined && generationConfig.maxTokens > 0) {
+        config.maxOutputTokens = generationConfig.maxTokens;
+    }
+    if (generationConfig?.jsonMode) {
+        config.responseMimeType = 'application/json';
+    }
+
+    if (generationConfig?.enableThinking === false || generationConfig?.thinkingBudget === 0) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+    } else if (generationConfig?.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
+        config.thinkingConfig = {
+            thinkingBudget: generationConfig.thinkingBudget,
+            includeThoughts: true,
+        };
+    } else if (generationConfig?.enableThinking === true) {
+        config.thinkingConfig = { includeThoughts: true };
+    }
+
+    if (systemInstruction) {
+        config.systemInstruction = systemInstruction;
+    }
+
+    if (tools && tools.length > 0) {
+        config.tools = tools.map(t => ({ functionDeclarations: [t.function as any] }));
+    }
+
+    if (abortSignal) {
+        config.abortSignal = abortSignal;
+    }
+
+    return config;
 };
 
 const buildOllamaDetailsCacheKey = (baseUrl: string, modelName: string) => `${baseUrl}::${modelName}`;
@@ -67,7 +169,7 @@ const toGeminiContents = (messages: ChatMessage[]): ({ role: 'user' | 'model'; p
             const parts = message.tool_calls.map(tc => ({
                 functionCall: {
                     name: tc.function.name,
-                    args: JSON.parse(tc.function.arguments),
+                    args: safeParseToolArgs(tc.function.arguments),
                 }
             }));
 
@@ -205,34 +307,7 @@ const fetchLmStudioModels = async (provider: LLMProviderConfig): Promise<Model[]
 }
 
 export const fetchModels = async (provider: LLMProviderConfig, apiKeys: Config['apiKeys']): Promise<Model[]> => {
-  if (provider.type === 'google-gemini') {
-      // FIX: API key for Gemini must come from process.env.API_KEY
-      if (!process.env.API_KEY) {
-          throw new LLMServiceError('Google Gemini API key is not configured in the environment.');
-      }
-      // Gemini API doesn't have a model listing endpoint via the SDK that's equivalent.
-      // We return a curated list of supported and recommended models.
-      logger.info('Returning curated list of Google Gemini models.');
-      return [
-        { 
-            id: 'gemini-1.5-flash', 
-            name: 'gemini-1.5-flash', 
-            object: 'model', 
-            created: Date.now() / 1000, 
-            owned_by: 'google',
-            details: { context_length: 1048576 }
-        },
-        { 
-            id: 'gemini-1.5-pro', 
-            name: 'gemini-1.5-pro', 
-            object: 'model', 
-            created: Date.now() / 1000, 
-            owned_by: 'google',
-            details: { context_length: 2097152 }
-        },
-      ];
-  }
-
+  const providerEngine = resolveProviderEngine(provider);
   const cacheKey = buildProviderCacheKey(provider, apiKeys);
   const now = Date.now();
 
@@ -254,8 +329,52 @@ export const fetchModels = async (provider: LLMProviderConfig, apiKeys: Config['
 
   const requestPromise = (async (): Promise<Model[]> => {
     try {
-      // Special handling for LM Studio to get richer metadata
-      if (provider.id === 'lmstudio') {
+      if (provider.type === 'google-gemini' || providerEngine === 'google-gemini') {
+          const apiKey = getApiKey(provider, apiKeys);
+          if (!apiKey) {
+              throw new LLMServiceError(`API key for ${provider.name} is not configured in Settings.`);
+          }
+
+          try {
+              const ai = new GoogleGenAI({ apiKey });
+              const pager = await ai.models.list();
+              const listedModels: Model[] = [];
+              for await (const m of pager) {
+                  const rawName = m.name || '';
+                  const id = rawName.replace(/^models\//, '');
+                  if (!id || !id.toLowerCase().includes('gemini')) continue;
+                  if (Array.isArray(m.supportedActions) && m.supportedActions.length > 0 && !m.supportedActions.includes('generateContent')) {
+                      continue;
+                  }
+                  listedModels.push({
+                      id,
+                      name: m.displayName || id,
+                      object: 'model',
+                      created: 0,
+                      owned_by: 'google',
+                      details: {
+                          family: 'gemini',
+                          context_length: m.inputTokenLimit || undefined,
+                      },
+                  });
+              }
+
+              if (listedModels.length > 0) {
+                  logger.info(`Fetched ${listedModels.length} Google Gemini models dynamically.`);
+                  modelsCache.set(cacheKey, { models: listedModels, expiresAt: Date.now() + MODELS_CACHE_TTL_MS });
+                  return listedModels;
+              }
+          } catch (listErr) {
+              logger.warn(`Failed to list Google Gemini models dynamically, falling back to curated list: ${listErr instanceof Error ? listErr.message : String(listErr)}`);
+          }
+
+          logger.info('Returning curated list of Google Gemini models.');
+          modelsCache.set(cacheKey, { models: CURATED_GEMINI_MODELS, expiresAt: Date.now() + MODELS_CACHE_TTL_MS });
+          return CURATED_GEMINI_MODELS;
+      }
+
+      // Special handling for LM Studio (including cloned LM Studio profiles) to get richer metadata
+      if (providerEngine === 'lmstudio') {
           const models = await fetchLmStudioModels(provider);
           modelsCache.set(cacheKey, { models, expiresAt: Date.now() + MODELS_CACHE_TTL_MS });
           return models;
@@ -307,8 +426,8 @@ export const fetchModels = async (provider: LLMProviderConfig, apiKeys: Config['
           return [];
       }
 
-      // If the provider is Ollama, automatically fetch detailed information for each model.
-      if (provider.id === 'ollama' && baseModels.length > 0) {
+      // If the provider uses Ollama (including cloned Ollama profiles), automatically fetch detailed information for each model.
+      if (providerEngine === 'ollama' && baseModels.length > 0) {
           const detailPreparation = baseModels.map(model => {
               const cacheEntryKey = buildOllamaDetailsCacheKey(provider.baseUrl, model.name);
               const cachedDetail = ollamaDetailsCache.get(cacheEntryKey);
@@ -464,7 +583,7 @@ const textCompletionOpenAI = async (
         }
     }
 
-    if (provider.id === 'ollama') {
+    if (resolveProviderEngine(provider) === 'ollama') {
         const ollamaOptions: Record<string, any> = {};
         if (generationConfig?.maxContext || generationConfig?.maxTokens) {
             ollamaOptions.num_ctx = generationConfig.maxContext || generationConfig.maxTokens;
@@ -515,30 +634,15 @@ const textCompletionGemini = async (
         return '';
     }
     
-    const config: Record<string, any> = {
-        ...generationConfig,
-    };
-    if(systemInstruction) {
-        config.systemInstruction = systemInstruction;
-    }
+    const config = buildGeminiGenerateConfig(generationConfig, systemInstruction);
 
-    if (generationConfig?.jsonMode) {
-        config.responseMimeType = "application/json";
-    }
-
-    if (generationConfig?.maxTokens) {
-        config.maxOutputTokens = generationConfig.maxTokens;
-    }
-
-    // FIX: Correctly call generateContent with model, contents, and config
     const response: GenerateContentResponse = await ai.models.generateContent({
         model: modelId,
         contents,
         config,
     });
     
-    // FIX: Use the .text property to extract the response text
-    return response.text;
+    return response.text ?? '';
 };
 
 export const generateTextCompletion = async (
@@ -600,47 +704,64 @@ const streamChatCompletionGemini = async (
             return;
         }
 
-        const genAiTools = tools?.map(t => ({ functionDeclarations: [t.function] }));
-        
-        const config: any = {
-                ...generationConfig,
-        };
-        if (systemInstruction) {
-            config.systemInstruction = systemInstruction;
-        }
-        if (genAiTools) {
-            config.tools = genAiTools;
-        }
-        if (generationConfig?.maxTokens) {
-            config.maxOutputTokens = generationConfig.maxTokens;
-        }
+        const config = buildGeminiGenerateConfig(generationConfig, systemInstruction, tools, signal);
 
         let fullText = '';
         let usage: ChatMessageMetadata['usage'] = undefined;
         let firstTokenTime: number | null = null;
+        let isInsideThought = false;
 
-        // FIX: Use generateContentStream for streaming responses
-        const result = await ai.models.generateContentStream({
+        const stream = await ai.models.generateContentStream({
             model: modelId,
             contents,
             config,
         });
-        
-        signal.addEventListener('abort', () => {
-            logger.warn('Gemini stream abort requested. Processing will stop.');
-        });
 
-        for await (const chunk of result.stream) {
+        for await (const chunk of stream) {
             if (signal.aborted) break;
-            // FIX: Use .text property to extract text from chunks
-            const text = chunk.text;
-            if (text) {
-                if (!firstTokenTime) firstTokenTime = Date.now();
-                fullText += text;
-                onChunk({ type: 'content', text });
+
+            const parts = chunk.candidates?.[0]?.content?.parts || [];
+            let emittedPartText = false;
+
+            for (const part of parts as Array<{ text?: string; thought?: boolean; functionCall?: any }>) {
+                if (part.thought && part.text) {
+                    emittedPartText = true;
+                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    let chunkToEmit = part.text;
+                    if (!isInsideThought) {
+                        chunkToEmit = `<think>\n${part.text}`;
+                        isInsideThought = true;
+                    }
+                    fullText += chunkToEmit;
+                    onChunk({ type: 'content', text: chunkToEmit });
+                } else if (part.text) {
+                    emittedPartText = true;
+                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    let chunkToEmit = part.text;
+                    if (isInsideThought) {
+                        chunkToEmit = `\n</think>\n${part.text}`;
+                        isInsideThought = false;
+                    }
+                    fullText += chunkToEmit;
+                    onChunk({ type: 'content', text: chunkToEmit });
+                }
             }
-            const functionCalls = chunk.candidates?.[0].content.parts.filter(p => p.functionCall).map(p => p.functionCall);
-            if(functionCalls && functionCalls.length > 0) {
+
+            if (!emittedPartText && chunk.text) {
+                if (!firstTokenTime) firstTokenTime = Date.now();
+                let chunkToEmit = chunk.text;
+                if (isInsideThought) {
+                    chunkToEmit = `\n</think>\n${chunk.text}`;
+                    isInsideThought = false;
+                }
+                fullText += chunkToEmit;
+                onChunk({ type: 'content', text: chunkToEmit });
+            }
+
+            const functionCalls = parts
+                .filter((p: any) => Boolean(p?.functionCall))
+                .map((p: any) => p.functionCall);
+            if (functionCalls.length > 0) {
                 const tool_calls: ToolCall[] = functionCalls.map((fc: any) => {
                     const buffer = new Uint8Array(8);
                     window.crypto.getRandomValues(buffer);
@@ -650,30 +771,31 @@ const streamChatCompletionGemini = async (
                         type: 'function',
                         function: {
                             name: fc.name,
-                            arguments: JSON.stringify(fc.args),
+                            arguments: JSON.stringify(fc.args ?? {}),
                         }
                     };
                 });
                 onChunk({ type: 'tool_calls', tool_calls });
             }
+
+            const usageMetadata = chunk.usageMetadata;
+            if (usageMetadata) {
+                usage = {
+                    prompt_tokens: usageMetadata.promptTokenCount ?? 0,
+                    completion_tokens: usageMetadata.candidatesTokenCount ?? 0,
+                    total_tokens: usageMetadata.totalTokenCount ?? ((usageMetadata.promptTokenCount ?? 0) + (usageMetadata.candidatesTokenCount ?? 0)),
+                };
+            }
+        }
+
+        if (isInsideThought) {
+            const closeTag = '\n</think>';
+            fullText += closeTag;
+            onChunk({ type: 'content', text: closeTag });
         }
         
         const endTime = Date.now();
         const duration = (endTime - startTime) / 1000;
-        
-        try {
-            const response = await result.response;
-            const usageMetadata = (response as any).usageMetadata;
-            if (usageMetadata) {
-                usage = {
-                    prompt_tokens: usageMetadata.promptTokenCount,
-                    completion_tokens: usageMetadata.candidatesTokenCount,
-                    total_tokens: usageMetadata.totalTokenCount
-                };
-            }
-        } catch (e) {
-            logger.warn('Could not fetch Gemini usage metadata:', e);
-        }
         
         if (!usage && fullText) {
             const historyText = messages.map(getMessageText).join('\n');
@@ -698,6 +820,11 @@ const streamChatCompletionGemini = async (
         onDone({ usage, speed, duration, ttft });
 
     } catch (e) {
+        if (signal.aborted || (e instanceof Error && e.name === 'AbortError')) {
+            logger.info('Gemini chat stream aborted by user.');
+            onDone({});
+            return;
+        }
         onError(e instanceof Error ? e : new Error(String(e)));
     }
 };
@@ -750,7 +877,7 @@ export const streamChatCompletion = async (
         }
     }
 
-    if (provider.id === 'ollama') {
+    if (resolveProviderEngine(provider) === 'ollama') {
         const ollamaOptions: Record<string, any> = {};
         if (generationConfig?.maxContext || generationConfig?.maxTokens) {
             ollamaOptions.num_ctx = generationConfig.maxContext || generationConfig.maxTokens;
@@ -791,7 +918,13 @@ export const streamChatCompletion = async (
         }
     }
 
-    const body: Record<string, any> = { model: modelId, messages: normalizedMessages, stream: true, ...options };
+    const body: Record<string, any> = {
+      model: modelId,
+      messages: normalizedMessages,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...options,
+    };
     if (tools && tools.length > 0) {
       body.tools = tools;
       body.tool_choice = "auto";

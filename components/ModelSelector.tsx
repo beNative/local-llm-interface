@@ -4,6 +4,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { atomDark, coy } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import Icon from './Icon';
 import { useTooltipTrigger } from '../hooks/useTooltipTrigger';
+import { resolveProviderEngine } from '../utils/providerEngine';
 
 interface ModelDetailsModalProps {
   model: Model;
@@ -105,27 +106,44 @@ interface ModelSelectorProps {
   theme: Theme;
 }
 
+interface DetailPillItem {
+  value: string;
+  label?: string;
+}
+
+const DetailPill: React.FC<DetailPillItem> = ({ value, label }) => {
+  const pillTooltip = useTooltipTrigger(label || null);
+  return (
+    <span {...pillTooltip} className="text-xs font-mono bg-[--bg-tertiary] text-[--text-muted] px-2 py-1 rounded-md">
+      {value}
+    </span>
+  );
+};
+
 const ModelListItem: React.FC<{ model: Model; onSelect: () => void; onShowDetails: () => void; provider: LLMProviderConfig | null; }> = ({ model, onSelect, onShowDetails, provider }) => {
   const modelNameTooltip = useTooltipTrigger(model.id);
   const detailsTooltip = useTooltipTrigger("Show model details");
+  const providerEngine = resolveProviderEngine(provider);
 
   const details = model.details;
   const size = formatBytes(model.size);
 
-  const detailPills = [
-    details?.parameter_size && { value: details.parameter_size },
-    size && { value: size },
-    details?.family && { value: details.family },
-    details?.quantization && { value: details.quantization },
-    details?.context_length && { value: `${formatTokens(details.context_length)} ctx`, label: `Context Length: ${details.context_length.toLocaleString()} tokens` },
-  ].filter(Boolean);
+  const detailPills: DetailPillItem[] = [
+    details?.parameter_size ? { value: details.parameter_size } : null,
+    size ? { value: size } : null,
+    details?.family ? { value: details.family } : null,
+    details?.quantization ? { value: details.quantization } : null,
+    details?.context_length
+      ? { value: `${formatTokens(details.context_length)} ctx`, label: `Context Length: ${details.context_length.toLocaleString()} tokens` }
+      : null,
+  ].filter((pill): pill is DetailPillItem => pill !== null);
 
   return (
     <div
       onClick={onSelect}
       className="relative flex flex-col p-4 bg-[--bg-primary] border border-[--border-primary] rounded-[--border-radius] cursor-pointer hover:bg-[--bg-hover] hover:border-[--accent-chat] transition-all duration-200 shadow-sm hover:shadow-lg h-full"
     >
-        {(provider?.id === 'ollama' || !!details?.context_length || !!details?.family || !!details?.modelfile) && (
+        {(providerEngine === 'ollama' || !!details?.context_length || !!details?.family || !!details?.modelfile) && (
             <button
                 {...detailsTooltip}
                 onClick={(e) => { e.stopPropagation(); onShowDetails(); }}
@@ -140,7 +158,7 @@ const ModelListItem: React.FC<{ model: Model; onSelect: () => void; onShowDetail
             <h3 {...modelNameTooltip} className="text-lg font-semibold text-[--text-primary] truncate pr-8">
                 {model.id}
             </h3>
-            {provider?.id === 'lmstudio' && model.isLoaded !== undefined && (
+            {providerEngine === 'lmstudio' && model.isLoaded !== undefined && (
                 <div className={`flex items-center gap-1.5 text-xs font-semibold ${model.isLoaded ? 'text-green-500' : 'text-[--text-muted]'}`}>
                     <div className={`w-2 h-2 rounded-full ${model.isLoaded ? 'bg-green-500' : 'bg-gray-400'}`} />
                     {model.isLoaded ? 'Loaded' : 'Not Loaded'}
@@ -152,14 +170,9 @@ const ModelListItem: React.FC<{ model: Model; onSelect: () => void; onShowDetail
       <div className="flex-grow min-h-[1rem]"></div>
 
       <div className="flex flex-wrap gap-2 items-center">
-        {detailPills.map((pill, index) => {
-            const pillTooltip = useTooltipTrigger(pill.label || null);
-            return (
-                <span key={index} {...pillTooltip} className="text-xs font-mono bg-[--bg-tertiary] text-[--text-muted] px-2 py-1 rounded-md">
-                    {pill.value}
-                </span>
-            )
-        })}
+        {detailPills.map((pill, index) => (
+          <DetailPill key={`${pill.value}-${index}`} value={pill.value} label={pill.label} />
+        ))}
       </div>
     </div>
   );

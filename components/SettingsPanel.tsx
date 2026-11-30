@@ -2,7 +2,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { atomDark, coy } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import type { Config, LLMProviderConfig, Theme, ThemeOverrides, PredefinedPrompt, ColorOverrides, SystemPrompt, ToolchainStatus, Toolchain, IconSet, LLMProviderType, ShortcutSettings } from '../types';
+import type { Config, LLMProviderConfig, LLMProviderEngine, Theme, ThemeOverrides, PredefinedPrompt, ColorOverrides, SystemPrompt, ToolchainStatus, Toolchain, IconSet, LLMProviderType, ShortcutSettings } from '../types';
+import { resolveProviderEngine } from '../utils/providerEngine';
 import Icon from './Icon';
 import ModalContainer from './Modal';
 import { DEFAULT_PROVIDERS } from '../constants';
@@ -39,6 +40,9 @@ const ProviderEditorModal: React.FC<{
 }> = ({ provider, isDuplicate, onClose, onSave }) => {
     const [name, setName] = useState(isDuplicate ? `${provider?.name || ''} (Copy)` : provider?.name || '');
     const [baseUrl, setBaseUrl] = useState(provider?.baseUrl || '');
+    const [engine, setEngine] = useState<LLMProviderEngine>(() =>
+        provider ? resolveProviderEngine(provider) : 'custom'
+    );
     const [requiresApiKey, setRequiresApiKey] = useState(!!provider?.apiKeyName);
     const [apiKeyName, setApiKeyName] = useState(provider?.apiKeyName ? (isDuplicate ? `${provider.apiKeyName}_COPY` : provider.apiKeyName) : '');
 
@@ -47,11 +51,13 @@ const ProviderEditorModal: React.FC<{
             alert('Please fill in all required fields.');
             return;
         }
+        const resolvedType: LLMProviderType = engine === 'google-gemini' ? 'google-gemini' : 'openai-compatible';
         onSave({
             id: (!isDuplicate && provider?.id) ? provider.id : `custom_${Date.now()}`,
             name: name.trim(),
             baseUrl: baseUrl.trim(),
-            type: provider?.type || 'openai-compatible', // Currently support openai-compatible custom providers
+            type: resolvedType,
+            engine,
             apiKeyName: requiresApiKey ? apiKeyName.trim() : undefined,
             isCustom: true,
         });
@@ -101,6 +107,20 @@ const ProviderEditorModal: React.FC<{
                         className="w-full rounded-[--border-radius] border border-[--border-secondary] bg-[--bg-tertiary] px-[var(--space-3)] py-[var(--space-2)] text-[--text-primary]"
                         placeholder="http://localhost:8000/v1"
                     />
+                </div>
+                <div className="space-y-[var(--space-2)]">
+                    <label className="block text-[length:var(--font-size-sm)] font-medium text-[--text-muted]">Backend Engine / API Flavor</label>
+                    <select
+                        value={engine}
+                        onChange={e => setEngine(e.target.value as LLMProviderEngine)}
+                        className="w-full rounded-[--border-radius] border border-[--border-secondary] bg-[--bg-tertiary] px-[var(--space-3)] py-[var(--space-2)] text-[--text-primary]"
+                    >
+                        <option value="custom">Generic OpenAI-Compatible</option>
+                        <option value="ollama">Ollama (enables /api/show metadata & num_ctx)</option>
+                        <option value="lmstudio">LM Studio (enables /api/v0/models rich metadata)</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="google-gemini">Google Gemini</option>
+                    </select>
                 </div>
                 <label className="mt-[var(--space-1)] flex items-center gap-[var(--space-3)] text-[length:var(--font-size-sm)] font-medium text-[--text-muted]">
                     <input

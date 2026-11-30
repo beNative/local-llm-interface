@@ -1105,7 +1105,7 @@ export default function ChatView({ session, provider, onSendMessage, isRespondin
                                     className="w-full text-left px-4 py-2.5 text-sm hover:bg-[--bg-hover] transition-colors border-b border-[--border-primary]/5 last:border-0"
                                 >
                                     <div className="font-medium text-[--text-primary]">{model.id}</div>
-                                    <div className="text-xs text-[--text-muted] truncate">{model.providerId}</div>
+                                    <div className="text-xs text-[--text-muted] truncate">{model.owned_by || provider?.name || ''}</div>
                                 </button>
                             ))}
                         </div>

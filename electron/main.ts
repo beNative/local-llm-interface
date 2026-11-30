@@ -385,9 +385,64 @@ const getPythonExecutable = (venvPath: string): string => {
     return path.join(venvPath, 'bin', 'python');
 };
 
-const execCommand = (cmd: string, args: string[] = []): Promise<string> => {
+const runShellCommand = (
+    command: string,
+    cwd: string,
+    timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+): Promise<{ stdout: string; stderr: string }> => {
+    return new Promise((resolve) => {
+        const child = spawn(command, [], { cwd, shell: true, windowsHide: true });
+        let stdout = '';
+        let stderr = '';
+        let killed = false;
+
+        const timer = setTimeout(() => {
+            killed = true;
+            child.kill('SIGTERM');
+            setTimeout(() => {
+                try { child.kill('SIGKILL'); } catch (_) { /* already dead */ }
+            }, 2000);
+        }, timeoutMs);
+
+        child.stdout.on('data', (data) => {
+            const chunk = data.toString();
+            if (stdout.length < MAX_OUTPUT_SIZE) {
+                stdout += chunk;
+            }
+        });
+        child.stderr.on('data', (data) => {
+            const chunk = data.toString();
+            if (stderr.length < MAX_OUTPUT_SIZE) {
+                stderr += chunk;
+            }
+        });
+
+        child.on('error', (error) => {
+            clearTimeout(timer);
+            console.error(`Shell spawn error for ${command}`, error);
+            stderr += `\nFailed to start command: ${error.message}`;
+            resolve({ stdout: truncateOutput(stdout), stderr: truncateOutput(stderr) });
+        });
+
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            if (killed) {
+                stderr += `\nProcess was terminated — exceeded ${timeoutMs / 1000}s timeout.`;
+            } else if (code !== 0) {
+                stderr += `\nProcess exited with non-zero code: ${code}`;
+            }
+            resolve({ stdout: truncateOutput(stdout), stderr: truncateOutput(stderr) });
+        });
+    });
+};
+
+const execCommand = (
+    cmd: string,
+    args: string[] = [],
+    options?: { combineStderr?: boolean }
+): Promise<string> => {
     return new Promise((resolve, reject) => {
-        const child = spawn(cmd, args, { shell: os.platform() === 'win32' });
+        const child = spawn(cmd, args, { shell: os.platform() === 'win32', windowsHide: true });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', data => stdout += data.toString());
@@ -395,9 +450,12 @@ const execCommand = (cmd: string, args: string[] = []): Promise<string> => {
         child.on('error', reject);
         child.on('close', code => {
             if (code === 0) {
-                resolve(stdout.trim());
+                const combined = options?.combineStderr
+                    ? [stdout.trim(), stderr.trim()].filter(Boolean).join('\n')
+                    : stdout.trim();
+                resolve(combined);
             } else {
-                reject(new Error(stderr.trim()));
+                reject(new Error(stderr.trim() || `Command exited with code ${code}`));
             }
         });
     });
@@ -420,7 +478,7 @@ async function detectPythonInterpreters(): Promise<Toolchain[]> {
 
             if (cmd === 'py -0p') {
                 lines.forEach(line => {
-                    const match = line.match(/\s+(C:.*\.exe)/i);
+                    const match = line.match(/\s+([A-Za-z]:\\.*\.exe)/i);
                     if (match) interpreters.add(match[1].trim());
                 });
             } else {
@@ -432,8 +490,8 @@ async function detectPythonInterpreters(): Promise<Toolchain[]> {
     const toolchains: Toolchain[] = [];
     for (const p of interpreters) {
         try {
-            const versionOutput = await execCommand(p, ['--version']);
-            const version = versionOutput.split(' ')[1] || versionOutput;
+            const versionOutput = await execCommand(p, ['--version'], { combineStderr: true });
+            const version = versionOutput.split(/\s+/)[1] || versionOutput;
             toolchains.push({ path: p, version, name: `Python ${version}` });
         } catch (e) { console.warn(`Could not get version for python at ${p}`); }
     }
@@ -454,8 +512,9 @@ async function detectJavaCompilers(): Promise<Toolchain[]> {
     for (const p of compilers) {
         try {
             const javaPath = p.replace('javac.exe', 'java.exe').replace('/bin/javac', '/bin/java');
-            const versionOutput = await execCommand(javaPath, ['-version']);
-            const versionMatch = versionOutput.match(/"(\d+\.\d+\.\d+)_?\d*"/);
+            // `java -version` writes version details to stderr
+            const versionOutput = await execCommand(javaPath, ['-version'], { combineStderr: true });
+            const versionMatch = versionOutput.match(/"(\d+(?:\.\d+)*)(?:_?\d*)?"/);
             const version = versionMatch ? versionMatch[1] : 'Unknown';
             const jdkPath = path.dirname(path.dirname(p)); // up from /bin
             toolchains.push({ path: jdkPath, version, name: `JDK ${version}` });
@@ -756,6 +815,7 @@ const createWindow = () => {
       // Security best practices
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
     title: 'Local LLM Interface',
     autoHideMenuBar: true,
@@ -859,9 +919,18 @@ const createWindow = () => {
   // Load the app's index.html file.
   mainWindow.loadFile(indexPath);
 
-  // Open external links in the user's default browser instead of a new Electron window.
+  // Open external HTTP(S) links in the user's default browser instead of a new Electron window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      electron.shell.openExternal(url);
+      try {
+          const parsed = new URL(url);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              void electron.shell.openExternal(url);
+          } else {
+              console.warn(`[security] Blocked opening external URL with unsupported protocol: ${parsed.protocol}`);
+          }
+      } catch {
+          console.warn(`[security] Blocked opening invalid external URL: ${url}`);
+      }
       return { action: 'deny' };
   });
 };
@@ -1084,37 +1153,17 @@ electron.app.whenReady().then(() => {
         const tempFileName = `pyscript_${crypto.randomBytes(6).toString('hex')}.py`;
         const tempFilePath = path.join(tempDir, tempFileName);
 
-        fs.writeFileSync(tempFilePath, code, 'utf-8');
+        await writeFile(tempFilePath, code, 'utf-8');
 
         try {
-            return await new Promise((resolve, reject) => {
-                console.log(`Executing python script with command: ${pythonCommand}`);
-                const child = spawn(pythonCommand, [tempFilePath], { shell: os.platform() === 'win32' });
-                let stdout = '';
-                let stderr = '';
-
-                child.stdout.on('data', (data) => { stdout += data.toString(); });
-                child.stderr.on('data', (data) => { stderr += data.toString(); });
-
-                child.on('error', (error) => {
-                    console.error(`Failed to start python subprocess with command "${pythonCommand}".`, error);
-                    // On spawn error (e.g., command not found), reject the promise
-                    reject(error);
-                });
-
-                child.on('close', (exitCode) => {
-                    console.log(`Python process exited with code ${exitCode}`);
-                    resolve({ stdout, stderr });
-                });
-            });
-        } catch(error) {
+            console.log(`Executing python script with command: ${pythonCommand}`);
+            return await runCommand(pythonCommand, [tempFilePath], tempDir, DEFAULT_COMMAND_TIMEOUT_MS);
+        } catch (error) {
             const errorMessage = `Failed to execute script with command "${pythonCommand}": ${error instanceof Error ? error.message : String(error)}. Please check the Python Command in Settings.`;
             console.error(errorMessage);
             return { stdout: '', stderr: errorMessage };
         } finally {
-            if (fs.existsSync(tempFilePath)) {
-                fs.unlinkSync(tempFilePath);
-            }
+            await unlink(tempFilePath).catch(() => undefined);
         }
     });
 
@@ -1125,35 +1174,16 @@ electron.app.whenReady().then(() => {
         const tempFileName = `nodescript_${crypto.randomBytes(6).toString('hex')}.js`;
         const tempFilePath = path.join(tempDir, tempFileName);
 
-        fs.writeFileSync(tempFilePath, code, 'utf-8');
+        await writeFile(tempFilePath, code, 'utf-8');
 
         try {
-            return await new Promise((resolve, reject) => {
-                const child = spawn(nodeCommand, [tempFilePath], { shell: os.platform() === 'win32' });
-                let stdout = '';
-                let stderr = '';
-
-                child.stdout.on('data', (data) => { stdout += data.toString(); });
-                child.stderr.on('data', (data) => { stderr += data.toString(); });
-
-                child.on('error', (error) => {
-                    console.error('Failed to start node subprocess.', error);
-                    reject(error);
-                });
-
-                child.on('close', (exitCode) => {
-                    console.log(`Node.js process exited with code ${exitCode}`);
-                    resolve({ stdout, stderr });
-                });
-            });
-        } catch(error) {
+            return await runCommand(nodeCommand, [tempFilePath], tempDir, DEFAULT_COMMAND_TIMEOUT_MS);
+        } catch (error) {
             const errorMessage = `Failed to execute script: ${error instanceof Error ? error.message : String(error)}`;
             console.error(errorMessage);
             return { stdout: '', stderr: errorMessage };
         } finally {
-            if (fs.existsSync(tempFilePath)) {
-                fs.unlinkSync(tempFilePath);
-            }
+            await unlink(tempFilePath).catch(() => undefined);
         }
     });
     
@@ -1180,46 +1210,159 @@ electron.app.whenReady().then(() => {
         }
     });
 
-    electron.ipcMain.handle('api:make-request', async (_, req: ApiRequest): Promise<ApiResponse> => {
-        console.log('Making API request:', req);
-        const { url, method, headers, body } = req;
-        const requestModule = url.startsWith('https') ? httpsRequest : httpRequest;
+    const API_REQUEST_TIMEOUT_MS = 30_000;
+    const MAX_API_REDIRECTS = 5;
+    const MAX_API_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
 
+    const executeHttpRequestWithLimits = (
+        targetUrl: string,
+        method: string,
+        headers: Record<string, string>,
+        body: string | null,
+        redirectsRemaining: number
+    ): Promise<ApiResponse> => {
         return new Promise((resolve) => {
+            let parsedUrl: URL;
             try {
-                const request = requestModule(url, { method, headers }, (res) => {
-                    let responseBody = '';
-                    res.setEncoding('utf8');
-                    res.on('data', (chunk) => {
-                        responseBody += chunk;
+                parsedUrl = new URL(targetUrl);
+                if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+                    resolve({
+                        status: 400,
+                        statusText: 'Unsupported Protocol',
+                        headers: {},
+                        body: `Unsupported URL protocol: ${parsedUrl.protocol}. Only http: and https: are allowed.`,
                     });
-                    res.on('end', () => {
-                        resolve({
-                            status: res.statusCode || 500,
-                            statusText: res.statusMessage || 'Unknown Status',
-                            headers: res.headers,
-                            body: responseBody,
+                    return;
+                }
+            } catch (e) {
+                resolve({
+                    status: 400,
+                    statusText: 'Invalid URL',
+                    headers: {},
+                    body: e instanceof Error ? e.message : String(e),
+                });
+                return;
+            }
+
+            const requestModule = parsedUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+            let settled = false;
+            const settle = (response: ApiResponse) => {
+                if (!settled) {
+                    settled = true;
+                    resolve(response);
+                }
+            };
+
+            try {
+                const request = requestModule(
+                    parsedUrl,
+                    { method, headers, timeout: API_REQUEST_TIMEOUT_MS },
+                    (res) => {
+                        const statusCode = res.statusCode || 500;
+                        const location = res.headers.location;
+
+                        if (
+                            location &&
+                            [301, 302, 303, 307, 308].includes(statusCode) &&
+                            redirectsRemaining > 0
+                        ) {
+                            res.resume();
+                            try {
+                                const nextUrl = new URL(location, parsedUrl).toString();
+                                const nextMethod =
+                                    statusCode === 303 || ((statusCode === 301 || statusCode === 302) && method === 'POST')
+                                        ? 'GET'
+                                        : method;
+                                const nextBody = nextMethod === 'GET' ? null : body;
+                                const nextHeaders = { ...headers };
+                                if (nextMethod === 'GET') {
+                                    delete nextHeaders['Content-Length'];
+                                    delete nextHeaders['content-length'];
+                                }
+                                void executeHttpRequestWithLimits(
+                                    nextUrl,
+                                    nextMethod,
+                                    nextHeaders,
+                                    nextBody,
+                                    redirectsRemaining - 1
+                                ).then(settle);
+                            } catch (redirectErr) {
+                                settle({
+                                    status: 500,
+                                    statusText: 'Redirect Error',
+                                    headers: {},
+                                    body: redirectErr instanceof Error ? redirectErr.message : String(redirectErr),
+                                });
+                            }
+                            return;
+                        }
+
+                        const chunks: Buffer[] = [];
+                        let receivedBytes = 0;
+                        let truncated = false;
+
+                        res.on('data', (chunk: Buffer | string) => {
+                            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                            if (receivedBytes + buf.length > MAX_API_RESPONSE_BYTES) {
+                                const remaining = MAX_API_RESPONSE_BYTES - receivedBytes;
+                                if (remaining > 0) {
+                                    chunks.push(buf.subarray(0, remaining));
+                                    receivedBytes += remaining;
+                                }
+                                truncated = true;
+                                res.destroy();
+                                return;
+                            }
+                            chunks.push(buf);
+                            receivedBytes += buf.length;
                         });
+
+                        const finishResponse = () => {
+                            let responseBody = Buffer.concat(chunks).toString('utf8');
+                            if (truncated) {
+                                responseBody += `\n\n[Response truncated — exceeded ${Math.round(MAX_API_RESPONSE_BYTES / (1024 * 1024))}MB limit]`;
+                            }
+                            settle({
+                                status: statusCode,
+                                statusText: res.statusMessage || 'Unknown Status',
+                                headers: res.headers,
+                                body: responseBody,
+                            });
+                        };
+
+                        res.on('end', finishResponse);
+                        res.on('close', () => {
+                            if (truncated) finishResponse();
+                        });
+                    }
+                );
+
+                request.on('timeout', () => {
+                    request.destroy();
+                    settle({
+                        status: 408,
+                        statusText: 'Request Timeout',
+                        headers: {},
+                        body: `Request timed out after ${API_REQUEST_TIMEOUT_MS / 1000} seconds.`,
                     });
                 });
 
                 request.on('error', (e) => {
-                     resolve({
+                    settle({
                         status: 500,
                         statusText: 'Request Error',
                         headers: {},
                         body: e.message,
                     });
                 });
-                
-                if (body) {
+
+                if (body && method !== 'GET' && method !== 'HEAD') {
                     request.write(body);
                 }
-                
-                request.end();
 
+                request.end();
             } catch (e) {
-                 resolve({
+                settle({
                     status: 500,
                     statusText: 'Client Error',
                     headers: {},
@@ -1227,6 +1370,17 @@ electron.app.whenReady().then(() => {
                 });
             }
         });
+    };
+
+    electron.ipcMain.handle('api:make-request', async (_, req: ApiRequest): Promise<ApiResponse> => {
+        console.log('Making API request:', { method: req.method, url: req.url });
+        return await executeHttpRequestWithLimits(
+            req.url,
+            req.method,
+            req.headers || {},
+            req.body ?? null,
+            MAX_API_REDIRECTS
+        );
     });
     
     electron.ipcMain.handle('provider:health-check', async (_, baseUrl: string): Promise<boolean> => {
@@ -1447,30 +1601,70 @@ end.
         };
     });
 
+    const resolveCanonicalPath = (targetPath: string): string => {
+        const resolved = path.resolve(targetPath);
+        let current = resolved;
+        const missingSegments: string[] = [];
+
+        while (!fs.existsSync(current)) {
+            const parent = path.dirname(current);
+            if (parent === current) break;
+            missingSegments.unshift(path.basename(current));
+            current = parent;
+        }
+
+        let canonicalAncestor = current;
+        try {
+            if (fs.existsSync(current)) {
+                canonicalAncestor = fs.realpathSync(current);
+            }
+        } catch {
+            // Fall back to path.resolve if realpathSync cannot read the ancestor
+        }
+
+        const fullCanonical = missingSegments.length > 0
+            ? path.join(canonicalAncestor, ...missingSegments)
+            : canonicalAncestor;
+
+        return os.platform() === 'win32' ? fullCanonical.toLowerCase() : fullCanonical;
+    };
+
+    const isPathInAllowedBase = (filePath: string): boolean => {
+        if (!filePath || typeof filePath !== 'string') return false;
+        const settings = readSettings() as any;
+        if (!settings) return false;
+        const allowedBasePaths = [
+            settings.pythonProjectsPath,
+            settings.nodejsProjectsPath,
+            settings.webAppsPath,
+            settings.javaProjectsPath,
+            settings.delphiProjectsPath,
+        ].filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+
+        const canonicalTarget = resolveCanonicalPath(filePath);
+
+        return allowedBasePaths.some((base) => {
+            const canonicalBase = resolveCanonicalPath(base);
+            const basePrefix = canonicalBase.endsWith(path.sep) ? canonicalBase : canonicalBase + path.sep;
+            return canonicalTarget.startsWith(basePrefix);
+        });
+    };
+
     electron.ipcMain.handle('project:delete', async (_, projectPath: string) => {
+        if (!isPathInAllowedBase(projectPath)) {
+            throw new Error(`Deletion denied: path is outside allowed project directories (${projectPath}).`);
+        }
         if (fs.existsSync(projectPath)) {
             fs.rmSync(projectPath, { recursive: true, force: true });
         }
     });
 
     electron.ipcMain.handle('project:open-folder', async (_, folderPath: string) => {
-        electron.shell.openPath(folderPath);
+        if (!isPathInAllowedBase(folderPath)) {
+            throw new Error(`Access denied to path: ${folderPath}`);
+        }
+        await electron.shell.openPath(folderPath);
     });
-    
-    const isPathInAllowedBase = (filePath: string) => {
-        const settings = readSettings() as any;
-        if (!settings) return false;
-        const allowedBasePaths = [
-            settings.pythonProjectsPath, 
-            settings.nodejsProjectsPath, 
-            settings.webAppsPath,
-            settings.javaProjectsPath,
-            settings.delphiProjectsPath
-        ].filter(Boolean);
-        // Normalize paths to handle different OS path separators
-        const normalizedFilePath = path.normalize(filePath);
-        return allowedBasePaths.some(base => normalizedFilePath.startsWith(path.normalize(base) + path.sep));
-    };
     
     electron.ipcMain.handle('project:open-webapp', async (_, projectPath: string) => {
         const indexPath = path.join(projectPath, 'index.html');
@@ -1482,6 +1676,9 @@ end.
     });
 
     electron.ipcMain.handle('project:install-deps', async (_, project: CodeProject) => {
+        if (!isPathInAllowedBase(project.path)) {
+            throw new Error('Access denied: project path is outside allowed directories.');
+        }
         const settings: any = readSettings();
         if (project.type === 'python') {
             const reqFile = path.join(project.path, 'requirements.txt');
@@ -1621,6 +1818,9 @@ end.
     });
 
     electron.ipcMain.handle('project:run-script', async (_, { project, code }: { project: CodeProject, code: string }) => {
+        if (!isPathInAllowedBase(project.path)) {
+            throw new Error('Access denied: project path is outside allowed directories.');
+        }
         const settings: any = readSettings();
         const extension = project.type === 'python' ? 'py' : project.type === 'java' ? 'java' : 'js';
         const tempFileName = `script_${crypto.randomBytes(6).toString('hex')}.${extension}`;
@@ -1661,7 +1861,7 @@ end.
             };
         }));
 
-        return files.filter(Boolean).sort((a, b) => {
+        return files.filter((f): f is NonNullable<typeof f> => f !== null).sort((a, b) => {
             if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
             return a.name.localeCompare(b.name);
         });
@@ -1719,9 +1919,12 @@ end.
 
     electron.ipcMain.handle('project:run-command', async (_, { projectPath, command }: { projectPath: string, command: string }) => {
         if (!isPathInAllowedBase(projectPath)) throw new Error('Access denied to path.');
-        const [cmd, ...args] = command.split(' ');
-        console.log(`Running command in project: ${cmd} with args: ${args.join(' ')} in ${projectPath}`);
-        return await runCommand(cmd, args, projectPath);
+        const trimmedCommand = command.trim();
+        if (!trimmedCommand) {
+            return { stdout: '', stderr: 'No command provided.' };
+        }
+        console.log(`Running shell command in project: ${trimmedCommand} in ${projectPath}`);
+        return await runShellCommand(trimmedCommand, projectPath);
     });
 
     electron.ipcMain.handle('project:find-file', async (_, { projectPath, fileName }: { projectPath: string, fileName: string }) => {
