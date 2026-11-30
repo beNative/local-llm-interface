@@ -26,7 +26,7 @@ interface ToastContextType {
 
 export const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
-const ToastComponent: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = ({ toast, onDismiss }) => {
+const ToastComponent: React.FC<{ toast: Toast; onDismiss: (id: string | number) => void }> = ({ toast, onDismiss }) => {
   const [isExiting, setIsExiting] = useState(false);
   const dismissTooltip = useTooltipTrigger('Dismiss');
 

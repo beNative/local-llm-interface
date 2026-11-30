@@ -15,10 +15,14 @@
     "build": "node esbuild.config.js",
     "build:prod": "node esbuild.config.js --production",
     "build:web": "node esbuild.config.js --production --with-pyodide",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "instrumentation:demo": "node scripts/run-instrumentation-demo.js",
     "package": "npm run build:prod && electron-builder",
     "publish": "npm run build:prod && electron-builder --publish always",
     "package:mac:x64": "npm run build:prod && electron-builder --mac --x64",
+    "package:mac:arm64": "npm run build:prod && electron-builder --mac --arm64",
     "package:win:x64": "npm run build:prod && electron-builder --win --x64",
     "package:win:ia32": "npm run build:prod && electron-builder --win --ia32",
     "package:linux:x64": "npm run build:prod && electron-builder --linux AppImage --x64",
@@ -54,7 +58,8 @@
     "png-to-ico": "^2.1.8",
     "sharp": "^0.33.4",
     "tailwindcss": "^3.4.19",
-    "typescript": "^5.5.3"
+    "typescript": "^5.5.3",
+    "vitest": "^2.1.9"
   },
   "build": {
     "appId": "com.localllm.interface",

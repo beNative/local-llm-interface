@@ -84,7 +84,7 @@ const demonstrateHooks = async () => {
       expectedSubstring: 'instrumentation',
     });
 
-    manager.log('info', 'Hook invocation completed successfully', result as Record<string, unknown>);
+    manager.log('info', 'Hook invocation completed successfully', (result as unknown as Record<string, unknown>) ?? {});
 
     await registry.invoke(hookId, {
       prompt: 'This string will trigger an error path',

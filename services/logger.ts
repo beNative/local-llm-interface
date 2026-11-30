@@ -5,7 +5,7 @@ class Logger {
   private logs: LogEntry[] = [];
   private subscribers: ((logs: LogEntry[]) => void)[] = [];
   private logToFile: boolean = false;
-  private electronAPI = window.electronAPI;
+  private electronAPI = typeof window !== 'undefined' ? window.electronAPI : undefined;
 
   private constructor() {}
 

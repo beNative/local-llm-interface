@@ -159,7 +159,7 @@ const StatusBar: React.FC<StatusBarProps> = React.memo(({ isElectron, connection
 
                 <div {...gpuTooltip} className="flex items-center gap-1.5 px-2 py-1 rounded bg-[--bg-tertiary]/40 min-w-[55px] transition-all hover:bg-[--bg-tertiary]/70 group cursor-help">
                     <Icon name="gpu" className="w-3 h-3 text-[--accent-api] opacity-80" />
-                    <span className="w-7 text-right font-mono text-[--text-primary] font-medium">{stats && stats.gpu >= 0 ? gpuUsagePercent.toFixed(0) : '--'}%</span>
+                    <span className="w-7 text-right font-mono text-[--text-primary] font-medium">{stats && stats.gpu !== undefined && stats.gpu >= 0 ? gpuUsagePercent.toFixed(0) : '--'}%</span>
                 </div>
 
                 <div {...vramTooltip} className="flex items-center gap-2 px-2 py-1 rounded bg-[--bg-tertiary]/40 min-w-[120px] transition-all hover:bg-[--bg-tertiary]/70 group cursor-help">

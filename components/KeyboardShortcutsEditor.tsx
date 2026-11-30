@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ShortcutActionDefinition, ShortcutActionId, ShortcutScope, ShortcutSettings } from '../types';
+import type { ShortcutActionDefinition, ShortcutActionId, ShortcutCategory, ShortcutScope, ShortcutSettings } from '../types';
 import {
   SHORTCUT_CATEGORY_LABELS,
   SHORTCUT_CATEGORY_ORDER,
@@ -111,7 +111,7 @@ const KeyboardShortcutsEditor: React.FC<KeyboardShortcutsEditorProps> = ({ short
   }, [searchTerm, shortcuts]);
 
   const groupedDefinitions = useMemo(() => {
-    const groups = new Map<string, ShortcutActionDefinition[]>();
+    const groups = new Map<ShortcutCategory, ShortcutActionDefinition[]>();
     filteredDefinitions.forEach(def => {
       const defs = groups.get(def.category) || [];
       defs.push(def);

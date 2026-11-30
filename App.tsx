@@ -43,18 +43,13 @@ import { useAutomationRegistration } from './hooks/useAutomationRegistration';
 import type { AutomationTarget } from './services/instrumentation/types';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useWindowState } from './hooks/useWindowState';
+import { useStreamingDrafts } from './hooks/useStreamingDrafts';
+import { useSidebarResize, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from './hooks/useSidebarResize';
 import GlobalErrorBoundary from './components/GlobalErrorBoundary';
 import { generateMessageId } from './utils/messageId';
 import { getToolsForSession } from './services/toolDefinitions';
 
-const SIDEBAR_MIN_WIDTH = 200;
-const SIDEBAR_MAX_WIDTH = 600;
-const SIDEBAR_KEYBOARD_STEP = 16;
-const SIDEBAR_KEYBOARD_LARGE_STEP = 48;
 const MAX_CACHED_SESSIONS = 8;
-
-const clampSidebarWidth = (value: number) =>
-    Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(value)));
 
 const AppContent: React.FC = () => {
   const [config, setConfig] = useState<Config | null>(null);
@@ -79,12 +74,17 @@ const AppContent: React.FC = () => {
   const abortControllerRef = useRef<AbortController | null>(null);
   const toolIterationRef = useRef<number>(0);
   const MAX_TOOL_ITERATIONS = 10;
-  const [sidebarWidth, setSidebarWidth] = useState(205); // 20% reduction from the previous 256px default
   const chatInputFocusHandlerRef = useRef<(() => void) | null>(null);
 
   const toggleLogsTooltip = useTooltipTrigger('Toggle the application logs panel for debugging');
-  const isResizingRef = useRef(false);
   const mainSidebarRef = useRef<HTMLDivElement>(null);
+  const { sidebarWidth, handleResizeMouseDown, handleResizeKeyDown } = useSidebarResize(mainSidebarRef, 205);
+  const {
+    streamingDrafts,
+    appendStreamingDraft,
+    flushStreamingDraftBuffer,
+    clearStreamingDraft,
+  } = useStreamingDrafts();
   const { addToast } = useToast();
   useAppUpdater(isElectron);
   const isMaximized = useWindowState(isElectron);
@@ -959,88 +959,6 @@ const AppContent: React.FC = () => {
     }
   }, [applySessionUpdate, getFullSession]);
 
-  const [streamingDrafts, setStreamingDrafts] = useState<Record<string, string>>({});
-
-  const streamingDraftBufferRef = useRef<Record<string, { pending: string; timeoutId: ReturnType<typeof setTimeout> | null }>>({});
-
-  const commitStreamingDraft = useCallback((sessionId: string, chunk: string) => {
-      if (!chunk) {
-          return;
-      }
-      setStreamingDrafts(prev => {
-          const existing = prev[sessionId] || '';
-          const combined = existing + chunk;
-          if (combined === existing) {
-              return prev;
-          }
-          return { ...prev, [sessionId]: combined };
-      });
-  }, []);
-
-  const flushStreamingDraftBuffer = useCallback((sessionId: string) => {
-      const buffer = streamingDraftBufferRef.current[sessionId];
-      if (!buffer) return;
-
-      if (buffer.timeoutId !== null) {
-          clearTimeout(buffer.timeoutId);
-          buffer.timeoutId = null;
-      }
-
-      if (buffer.pending) {
-          const pending = buffer.pending;
-          buffer.pending = '';
-          commitStreamingDraft(sessionId, pending);
-      }
-
-      delete streamingDraftBufferRef.current[sessionId];
-  }, [commitStreamingDraft]);
-
-  const appendStreamingDraft = useCallback((sessionId: string, contentChunk: string) => {
-      if (!contentChunk) return;
-
-      let buffer = streamingDraftBufferRef.current[sessionId];
-      if (!buffer) {
-          buffer = { pending: '', timeoutId: null };
-          streamingDraftBufferRef.current[sessionId] = buffer;
-      }
-
-      buffer.pending += contentChunk;
-
-      if (buffer.timeoutId === null) {
-          buffer.timeoutId = setTimeout(() => {
-              buffer.timeoutId = null;
-              const pending = buffer.pending;
-              buffer.pending = '';
-              if (pending) {
-                  commitStreamingDraft(sessionId, pending);
-              }
-
-              if (!streamingDraftBufferRef.current[sessionId]?.pending) {
-                  delete streamingDraftBufferRef.current[sessionId];
-              }
-          }, 24);
-      }
-  }, [commitStreamingDraft]);
-
-  const clearStreamingDraft = useCallback((sessionId: string) => {
-      const buffer = streamingDraftBufferRef.current[sessionId];
-      if (buffer) {
-          if (buffer.timeoutId !== null) {
-              clearTimeout(buffer.timeoutId);
-          }
-          delete streamingDraftBufferRef.current[sessionId];
-      }
-
-      setStreamingDrafts(prev => {
-          if (!(sessionId in prev)) {
-              return prev;
-          }
-          const next = { ...prev };
-          delete next[sessionId];
-          return next;
-      });
-  }, []);
-
   const updateSessionMessages = useCallback((sessionId: string, messages: ChatMessage[], immediateSave = true) => {
       const existing =
         sessionCacheRef.current.get(sessionId) ||
@@ -1579,77 +1497,6 @@ const AppContent: React.FC = () => {
   const handleGoToSettings = () => {
     openSettings();
   };
-
-  const handleResizeMouseMove = useCallback((e: MouseEvent) => {
-    if (!isResizingRef.current) return;
-    const offset = mainSidebarRef.current?.offsetWidth || 0;
-    const nextWidth = clampSidebarWidth(e.clientX - offset);
-    setSidebarWidth(prev => (prev === nextWidth ? prev : nextWidth));
-  }, []);
-
-  const adjustSidebarWidth = useCallback((delta: number) => {
-    if (delta === 0) {
-      return;
-    }
-    setSidebarWidth(prev => {
-      const next = clampSidebarWidth(prev + delta);
-      return next === prev ? prev : next;
-    });
-  }, []);
-
-  const handleResizeKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const step = event.shiftKey ? SIDEBAR_KEYBOARD_LARGE_STEP : SIDEBAR_KEYBOARD_STEP;
-
-      switch (event.key) {
-        case 'ArrowLeft':
-        case 'PageDown':
-          event.preventDefault();
-          adjustSidebarWidth(-step);
-          break;
-        case 'ArrowRight':
-        case 'PageUp':
-          event.preventDefault();
-          adjustSidebarWidth(step);
-          break;
-        case 'Home':
-          event.preventDefault();
-          setSidebarWidth(prev => (prev === SIDEBAR_MIN_WIDTH ? prev : SIDEBAR_MIN_WIDTH));
-          break;
-        case 'End':
-          event.preventDefault();
-          setSidebarWidth(prev => (prev === SIDEBAR_MAX_WIDTH ? prev : SIDEBAR_MAX_WIDTH));
-          break;
-        default:
-          break;
-      }
-    },
-    [adjustSidebarWidth],
-  );
-
-  const handleResizeMouseUp = useCallback(() => {
-    isResizingRef.current = false;
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
-    window.removeEventListener('mousemove', handleResizeMouseMove);
-    window.removeEventListener('mouseup', handleResizeMouseUp);
-  }, [handleResizeMouseMove]);
-
-  const handleResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    isResizingRef.current = true;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', handleResizeMouseMove);
-    window.addEventListener('mouseup', handleResizeMouseUp);
-  };
-  
-  useEffect(() => {
-    return () => {
-      window.removeEventListener('mousemove', handleResizeMouseMove);
-      window.removeEventListener('mouseup', handleResizeMouseUp);
-    };
-  }, [handleResizeMouseMove, handleResizeMouseUp]);
 
   useEffect(() => {
     if (view !== 'settings' && targetSettingsSection !== null) {

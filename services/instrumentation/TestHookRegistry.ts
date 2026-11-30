@@ -3,7 +3,7 @@ import { HookExecutionContext, InstrumentationEvent, RegisteredHook, TestEnviron
 const generateId = () => `hook_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 
 export class TestHookRegistry {
-  private hooks: Map<string, RegisteredHook> = new Map();
+  private hooks: Map<string, RegisteredHook<any, any>> = new Map();
   private environment: TestEnvironmentConfig;
   private emitEvent: (event: InstrumentationEvent) => void;
 

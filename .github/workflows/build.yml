@@ -8,13 +8,45 @@ on:
   workflow_dispatch:
 
 jobs:
+  quality:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-fund --no-audit
+
+      - name: TypeScript type check
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify production build
+        run: npm run build:prod
+
   package:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    needs: quality
     strategy:
       fail-fast: false
       matrix:
         include:
+          - name: macOS arm64
+            os: macos-latest
+            build-script: package:mac:arm64
+            electron-cache: ~/Library/Caches/electron
+            electron-builder-cache: ~/Library/Caches/electron-builder
+            appimage-suffix: ''
           - name: macOS x64
             os: macos-latest
             build-script: package:mac:x64

@@ -1,17 +1,21 @@
-import type { PyodideInterface } from 'pyodide/pyodide';
+interface PyodideRuntime {
+    setStdout: (options: { batched?: (str: string) => void }) => void;
+    setStderr: (options: { batched?: (str: string) => void }) => void;
+    runPythonAsync: (code: string) => Promise<unknown>;
+}
 import { logger } from './logger';
 
 // Make loadPyodide available from window after the script is loaded
 declare global {
     interface Window {
-        loadPyodide: (config: { indexURL: string }) => Promise<PyodideInterface>;
+        loadPyodide: (config: { indexURL: string }) => Promise<PyodideRuntime>;
     }
 }
 
-let pyodideInstance: PyodideInterface | null = null;
-let pyodideLoadingPromise: Promise<PyodideInterface> | null = null;
+let pyodideInstance: PyodideRuntime | null = null;
+let pyodideLoadingPromise: Promise<PyodideRuntime> | null = null;
 
-const loadPyodideInstance = async (): Promise<PyodideInterface> => {
+const loadPyodideInstance = async (): Promise<PyodideRuntime> => {
     if (pyodideInstance) {
         return pyodideInstance;
     }

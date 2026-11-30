@@ -55,14 +55,17 @@ const resolveConfig = (config?: Partial<InstrumentationConfig>): Instrumentation
     performance: {
       ...DEFAULT_CONFIG.performance,
       ...config.performance,
+      enabled: config.performance?.enabled ?? DEFAULT_CONFIG.performance?.enabled ?? false,
     },
     hooks: {
       ...DEFAULT_CONFIG.hooks,
       ...config.hooks,
+      enabled: config.hooks?.enabled ?? DEFAULT_CONFIG.hooks?.enabled ?? false,
     },
     automation: {
       ...DEFAULT_CONFIG.automation,
       ...config.automation,
+      enabled: config.automation?.enabled ?? DEFAULT_CONFIG.automation?.enabled ?? false,
     },
   };
 };
