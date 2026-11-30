@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { ChatSessionSummary, CodeProject } from '../types';
 import { logger } from '../services/logger';
 import Icon from './Icon';
@@ -14,6 +14,20 @@ interface Command {
     action: () => void;
 }
 
+interface CachedProjectFileEntry {
+    projectName: string;
+    file: { path: string; name: string };
+}
+
+interface ProjectFileCacheEntry {
+    signature: string;
+    entries: CachedProjectFileEntry[];
+    expiresAt: number;
+}
+
+const FILE_INDEX_CACHE_TTL_MS = 60_000;
+let projectFileIndexCache: ProjectFileCacheEntry | null = null;
+
 interface CommandPaletteProps {
     isOpen: boolean;
     onClose: () => void;
@@ -21,77 +35,117 @@ interface CommandPaletteProps {
     projects: CodeProject[];
     onNavigate: (view: View) => void;
     onSelectSession: (sessionId: string) => void;
-    onOpenFile: (file: { path: string, name: string }) => void;
+    onOpenFile: (file: { path: string; name: string }) => void;
     anchorRect: DOMRect | null;
     onShowKeyboardShortcuts: () => void;
 }
 
-const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, sessions, projects, onNavigate, onSelectSession, onOpenFile, anchorRect, onShowKeyboardShortcuts }) => {
+const CommandPalette: React.FC<CommandPaletteProps> = ({
+    isOpen,
+    onClose,
+    sessions,
+    projects,
+    onNavigate,
+    onSelectSession,
+    onOpenFile,
+    onShowKeyboardShortcuts,
+}) => {
     const [searchTerm, setSearchTerm] = useState('');
-    const [commands, setCommands] = useState<Command[]>([]);
+    const [cachedFiles, setCachedFiles] = useState<CachedProjectFileEntry[]>(() => projectFileIndexCache?.entries ?? []);
     const [isLoadingFiles, setIsLoadingFiles] = useState(false);
     const [selectedIndex, setSelectedIndex] = useState(0);
     const inputRef = useRef<HTMLInputElement>(null);
     const resultsRef = useRef<HTMLDivElement>(null);
-    
+
+    const projectsSignature = useMemo(
+        () => projects.map(p => `${p.id}:${p.name}:${p.path}`).sort().join('|'),
+        [projects],
+    );
+
+    const loadProjectFiles = useCallback(async (forceRefresh = false) => {
+        if (!window.electronAPI || projects.length === 0) {
+            projectFileIndexCache = { signature: projectsSignature, entries: [], expiresAt: Date.now() + FILE_INDEX_CACHE_TTL_MS };
+            setCachedFiles([]);
+            return;
+        }
+
+        const now = Date.now();
+        if (
+            !forceRefresh &&
+            projectFileIndexCache &&
+            projectFileIndexCache.signature === projectsSignature &&
+            projectFileIndexCache.expiresAt > now
+        ) {
+            setCachedFiles(projectFileIndexCache.entries);
+            return;
+        }
+
+        setIsLoadingFiles(true);
+        try {
+            const filePromises = projects.map(p =>
+                window.electronAPI!.projectGetAllFiles(p.path).then(files => ({ project: p, files }))
+            );
+            const results = await Promise.all(filePromises);
+            const entries: CachedProjectFileEntry[] = results.flatMap(({ project, files }) =>
+                files.map(file => ({ projectName: project.name, file }))
+            );
+            projectFileIndexCache = {
+                signature: projectsSignature,
+                entries,
+                expiresAt: Date.now() + FILE_INDEX_CACHE_TTL_MS,
+            };
+            setCachedFiles(entries);
+        } catch (e) {
+            logger.error(`Failed to load project files for command palette: ${e}`);
+        } finally {
+            setIsLoadingFiles(false);
+        }
+    }, [projects, projectsSignature]);
+
     useEffect(() => {
         if (isOpen) {
             inputRef.current?.focus();
             setSelectedIndex(0);
-            
-            // Base commands
-            const baseCommands: Command[] = [
-                { type: 'view', id: 'view_chat', name: 'Go to Chat', icon: <Icon name="messageSquare" className="w-4 h-4"/>, action: () => onNavigate('chat') },
-                { type: 'view', id: 'view_projects', name: 'Go to Projects', icon: <Icon name="code" className="w-4 h-4"/>, action: () => onNavigate('projects') },
-                { type: 'view', id: 'view_api', name: 'Go to API Client', icon: <Icon name="server" className="w-4 h-4"/>, action: () => onNavigate('api') },
-                { type: 'view', id: 'view_settings', name: 'Go to Settings', icon: <Icon name="settings" className="w-4 h-4"/>, action: () => onNavigate('settings') },
-                { type: 'view', id: 'view_settings_shortcuts', name: 'Open Keyboard Shortcuts', description: 'Customize keyboard shortcuts', icon: <Icon name="terminal" className="w-4 h-4"/>, action: () => onShowKeyboardShortcuts() },
-                { type: 'view', id: 'view_info', name: 'Go to Info', icon: <Icon name="info" className="w-4 h-4"/>, action: () => onNavigate('info') },
-            ];
-            
-            const sessionCommands: Command[] = sessions.map(s => ({
-                type: 'session',
-                id: s.id,
-                name: `Chat: ${s.name}`,
-                description: `Switch to session created on ${new Date(parseInt(s.id.split('_')[1])).toLocaleDateString()}`,
-                icon: <Icon name="messageSquare" className="w-4 h-4" />,
-                action: () => onSelectSession(s.id)
-            }));
-            
-            setCommands([...baseCommands, ...sessionCommands]);
-
-            // Asynchronously load files from all projects
-            const fetchAllFiles = async () => {
-                if (!window.electronAPI) return;
-                setIsLoadingFiles(true);
-                try {
-                    const filePromises = projects.map(p => 
-                        window.electronAPI!.projectGetAllFiles(p.path).then(files => ({ project: p, files }))
-                    );
-                    const results = await Promise.all(filePromises);
-                    const fileCommands: Command[] = results.flatMap(({ project, files }) =>
-                        files.map(file => ({
-                            type: 'file',
-                            id: file.path,
-                            name: file.name,
-                            description: `In project: ${project.name}`,
-                            icon: <Icon name="file" className="w-4 h-4" />,
-                            action: () => onOpenFile(file)
-                        }))
-                    );
-                    setCommands(current => [...current, ...fileCommands]);
-                } catch(e) {
-                    logger.error(`Failed to load project files for command palette: ${e}`);
-                } finally {
-                    setIsLoadingFiles(false);
-                }
-            };
-            fetchAllFiles();
-
+            void loadProjectFiles(false);
         } else {
             setSearchTerm('');
         }
-    }, [isOpen, sessions, projects, onNavigate, onSelectSession, onOpenFile, onShowKeyboardShortcuts]);
+    }, [isOpen, loadProjectFiles]);
+
+    const commands = useMemo<Command[]>(() => {
+        const baseCommands: Command[] = [
+            { type: 'view', id: 'view_chat', name: 'Go to Chat', icon: <Icon name="messageSquare" className="w-4 h-4"/>, action: () => onNavigate('chat') },
+            { type: 'view', id: 'view_projects', name: 'Go to Projects', icon: <Icon name="code" className="w-4 h-4"/>, action: () => onNavigate('projects') },
+            { type: 'view', id: 'view_api', name: 'Go to API Client', icon: <Icon name="server" className="w-4 h-4"/>, action: () => onNavigate('api') },
+            { type: 'view', id: 'view_settings', name: 'Go to Settings', icon: <Icon name="settings" className="w-4 h-4"/>, action: () => onNavigate('settings') },
+            { type: 'view', id: 'view_settings_shortcuts', name: 'Open Keyboard Shortcuts', description: 'Customize keyboard shortcuts', icon: <Icon name="terminal" className="w-4 h-4"/>, action: () => onShowKeyboardShortcuts() },
+            { type: 'view', id: 'view_info', name: 'Go to Info', icon: <Icon name="info" className="w-4 h-4"/>, action: () => onNavigate('info') },
+        ];
+
+        const sessionCommands: Command[] = sessions.map(s => {
+            const ts = s.updatedAt || s.createdAt || parseInt(s.id.split('_')[1], 10);
+            const dateLabel = Number.isFinite(ts) && ts > 0 ? new Date(ts).toLocaleDateString() : 'Unknown date';
+            return {
+                type: 'session',
+                id: s.id,
+                name: `Chat: ${s.name}`,
+                description: `Switch to session (${dateLabel})`,
+                icon: <Icon name="messageSquare" className="w-4 h-4" />,
+                action: () => onSelectSession(s.id),
+            };
+        });
+
+        const fileCommands: Command[] = cachedFiles.map(({ projectName, file }) => ({
+            type: 'file',
+            id: file.path,
+            name: file.name,
+            description: `In project: ${projectName}`,
+            icon: <Icon name="file" className="w-4 h-4" />,
+            action: () => onOpenFile(file),
+        }));
+
+        return [...baseCommands, ...sessionCommands, ...fileCommands];
+    }, [sessions, cachedFiles, onNavigate, onSelectSession, onOpenFile, onShowKeyboardShortcuts]);
 
     const filteredCommands = useMemo(() => {
         if (!searchTerm) return commands;
@@ -106,7 +160,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, sessio
         command.action();
         onClose();
     };
-    
+
     useEffect(() => {
         if (selectedIndex >= 0 && resultsRef.current) {
             const element = resultsRef.current.children[selectedIndex] as HTMLElement;
@@ -131,7 +185,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, sessio
             onClose();
         }
     };
-    
+
     useEffect(() => {
         setSelectedIndex(0);
     }, [searchTerm]);
@@ -142,26 +196,15 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, sessio
         }
     };
 
-    const paletteStyle = useMemo(() => {
-        if (!anchorRect) return { display: 'none' };
-        return {
-            position: 'absolute' as const,
-            top: `${anchorRect.bottom + 8}px`, // 8px offset
-            left: `${anchorRect.left}px`,
-            width: `${anchorRect.width}px`,
-        };
-    }, [anchorRect]);
-
-
     if (!isOpen) return null;
 
     return (
-        <div 
-            className="fixed inset-0 z-[100] flex justify-center pt-16 bg-black/40 backdrop-blur-[2px] animate-in fade-in duration-200" 
+        <div
+            className="fixed inset-0 z-[100] flex justify-center pt-16 bg-black/40 backdrop-blur-[2px] animate-in fade-in duration-200"
             onClick={handleBackdropClick}
         >
-            <div 
-                className="w-full max-w-2xl bg-[--bg-secondary] border border-[--border-primary] shadow-2xl overflow-hidden flex flex-col h-fit animate-in zoom-in-95 duration-200" 
+            <div
+                className="w-full max-w-2xl bg-[--bg-secondary] border border-[--border-primary] shadow-2xl overflow-hidden flex flex-col h-fit animate-in zoom-in-95 duration-200"
                 onClick={e => e.stopPropagation()}
             >
                 {/* Search Header */}
@@ -176,7 +219,18 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, sessio
                         placeholder="Search for chats, projects, files, and commands..."
                         className="w-full bg-transparent text-base font-medium text-[--text-primary] focus:outline-none placeholder:text-[--text-muted]/60"
                     />
-                    {isLoadingFiles && <Icon name="spinner" className="w-4 h-4 text-[--text-muted] animate-spin" />}
+                    {projects.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => void loadProjectFiles(true)}
+                            disabled={isLoadingFiles}
+                            title="Refresh indexed project files"
+                            aria-label="Refresh indexed project files"
+                            className="p-1.5 rounded-md text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover] disabled:opacity-50 transition-colors"
+                        >
+                            <Icon name={isLoadingFiles ? 'spinner' : 'refresh'} className={`w-4 h-4 ${isLoadingFiles ? 'animate-spin' : ''}`} />
+                        </button>
+                    )}
                 </div>
 
                 {/* Results List */}

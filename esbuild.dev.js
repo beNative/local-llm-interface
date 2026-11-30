@@ -3,25 +3,50 @@
  *
  * Usage:  npm run dev
  *
- * This script runs three esbuild instances in watch mode (main, preload,
- * renderer) and then launches Electron. When any source file changes,
- * esbuild incrementally rebuilds the affected bundle and logs a message.
- *
- * NOTE: This does NOT provide HMR — you still need to reload the Electron
- * window (Ctrl+R / Cmd+R) to pick up renderer changes. For main-process
- * changes you must restart the app.
+ * Runs esbuild in watch mode (main, preload, renderer, lazy icon sets) plus
+ * Tailwind CSS in watch mode, then launches Electron.
  */
 const esbuild = require('esbuild');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const { promisify } = require('util');
 const path = require('path');
 const fs = require('fs-extra');
 
+const execFileAsync = promisify(execFile);
+
 const appDir = __dirname;
 const outDir = path.join(__dirname, 'dist');
+const includePyodide = process.argv.includes('--with-pyodide');
+const LAZY_ICON_SETS = ['lucide', 'heroicons', 'feather', 'fontawesome', 'material'];
+
+function createSharedReactShimPlugin() {
+    return {
+        name: 'shared-react-shim',
+        setup(build) {
+            build.onResolve({ filter: /^react$/ }, () => ({
+                path: 'react',
+                namespace: 'shared-react-shim',
+            }));
+            build.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({
+                path: 'react/jsx-runtime',
+                namespace: 'shared-react-shim',
+            }));
+            build.onLoad({ filter: /^react$/, namespace: 'shared-react-shim' }, () => ({
+                contents: 'module.exports = window.__LOCAL_LLM_REACT__;',
+                loader: 'js',
+            }));
+            build.onLoad({ filter: /^react\/jsx-runtime$/, namespace: 'shared-react-shim' }, () => ({
+                contents: 'module.exports = window.__LOCAL_LLM_JSX_RUNTIME__;',
+                loader: 'js',
+            }));
+        },
+    };
+}
 
 // Ensure dist exists and copy static assets once at startup
 async function prepareDistDir() {
     await fs.ensureDir(outDir);
+    await fs.ensureDir(path.join(outDir, 'icons'));
 
     // Copy index.html
     await fs.copy(path.join(appDir, 'index.html'), path.join(outDir, 'index.html'));
@@ -35,11 +60,13 @@ async function prepareDistDir() {
         }
     }
 
-    // Copy Pyodide assets if not already present
-    const pyodideDest = path.join(outDir, 'pyodide');
-    if (!(await fs.pathExists(pyodideDest))) {
-        const pyodidePackagePath = path.dirname(require.resolve('pyodide/package.json'));
-        await fs.copy(pyodidePackagePath, pyodideDest);
+    // Copy Pyodide assets only when explicitly requested
+    if (includePyodide) {
+        const pyodideDest = path.join(outDir, 'pyodide');
+        if (!(await fs.pathExists(pyodideDest))) {
+            const pyodidePackagePath = path.dirname(require.resolve('pyodide/package.json'));
+            await fs.copy(pyodidePackagePath, pyodideDest);
+        }
     }
 }
 
@@ -62,6 +89,45 @@ function makeWatchPlugin(label) {
 async function dev() {
     console.log('[dev] Preparing dist directory...');
     await prepareDistDir();
+
+    const tailwindCli = require.resolve('tailwindcss/lib/cli.js');
+    const tailwindArgs = [
+        tailwindCli,
+        '-c', path.join(appDir, 'tailwind.config.js'),
+        '-i', path.join(appDir, 'input.css'),
+        '-o', path.join(outDir, 'styles.css'),
+    ];
+
+    console.log('[dev] Compiling initial Tailwind CSS...');
+    await execFileAsync(process.execPath, tailwindArgs, { cwd: appDir });
+
+    const tailwindWatcher = spawn(process.execPath, [...tailwindArgs, '--watch'], {
+        cwd: appDir,
+        stdio: 'inherit',
+    });
+
+    console.log('[dev] Building lazy icon sets...');
+    const sharedReactPlugin = createSharedReactShimPlugin();
+    await Promise.all(
+        LAZY_ICON_SETS.map((setName) =>
+            esbuild.build({
+                entryPoints: [path.join(appDir, 'components', 'iconSets', `${setName}.tsx`)],
+                bundle: true,
+                format: 'iife',
+                platform: 'browser',
+                target: 'chrome120',
+                outfile: path.join(outDir, 'icons', `${setName}.js`),
+                jsx: 'automatic',
+                loader: { '.tsx': 'tsx', '.ts': 'ts' },
+                sourcemap: true,
+                treeShaking: true,
+                define: {
+                    'process.env.NODE_ENV': '"development"',
+                },
+                plugins: [sharedReactPlugin],
+            })
+        )
+    );
 
     console.log('[dev] Starting esbuild watchers...\n');
 
@@ -122,17 +188,23 @@ async function dev() {
         env: { ...process.env, NODE_ENV: 'development' },
     });
 
-    child.on('close', async (code) => {
-        console.log(`\n[dev] Electron exited with code ${code}. Stopping watchers...`);
+    const cleanup = async () => {
+        try { tailwindWatcher.kill(); } catch { /* ignore */ }
         await mainCtx.dispose();
         await preloadCtx.dispose();
         await rendererCtx.dispose();
+    };
+
+    child.on('close', async (code) => {
+        console.log(`\n[dev] Electron exited with code ${code}. Stopping watchers...`);
+        await cleanup();
         process.exit(code ?? 0);
     });
 
     // Forward termination signals
     for (const signal of ['SIGINT', 'SIGTERM']) {
         process.on(signal, () => {
+            try { tailwindWatcher.kill(signal); } catch { /* ignore */ }
             child.kill(signal);
         });
     }

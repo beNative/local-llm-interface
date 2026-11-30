@@ -13,14 +13,16 @@
     "start": "npm run build && electron .",
     "dev": "node esbuild.dev.js",
     "build": "node esbuild.config.js",
+    "build:prod": "node esbuild.config.js --production",
+    "build:web": "node esbuild.config.js --production --with-pyodide",
     "instrumentation:demo": "node scripts/run-instrumentation-demo.js",
-    "package": "npm run build && electron-builder",
-    "publish": "npm run build && electron-builder --publish always",
-    "package:mac:x64": "npm run build && electron-builder --mac --x64",
-    "package:win:x64": "npm run build && electron-builder --win --x64",
-    "package:win:ia32": "npm run build && electron-builder --win --ia32",
-    "package:linux:x64": "npm run build && electron-builder --linux AppImage --x64",
-    "package:linux:arm64": "npm run build && electron-builder --linux AppImage --arm64"
+    "package": "npm run build:prod && electron-builder",
+    "publish": "npm run build:prod && electron-builder --publish always",
+    "package:mac:x64": "npm run build:prod && electron-builder --mac --x64",
+    "package:win:x64": "npm run build:prod && electron-builder --win --x64",
+    "package:win:ia32": "npm run build:prod && electron-builder --win --ia32",
+    "package:linux:x64": "npm run build:prod && electron-builder --linux AppImage --x64",
+    "package:linux:arm64": "npm run build:prod && electron-builder --linux AppImage --arm64"
   },
   "dependencies": {
     "@google/genai": "^0.15.0",
@@ -39,6 +41,7 @@
     "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
+    "@tailwindcss/typography": "^0.5.20",
     "@types/diff-match-patch": "^1.0.36",
     "@types/fs-extra": "^11.0.4",
     "@types/react": "^18.3.0",
@@ -50,6 +53,7 @@
     "fs-extra": "^11.2.0",
     "png-to-ico": "^2.1.8",
     "sharp": "^0.33.4",
+    "tailwindcss": "^3.4.19",
     "typescript": "^5.5.3"
   },
   "build": {
@@ -57,7 +61,8 @@
     "productName": "Local LLM Interface",
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
     "files": [
-      "dist/**/*"
+      "dist/**/*",
+      "!dist/**/*.map"
     ],
     "directories": {
       "output": "release"

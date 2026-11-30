@@ -1,6 +1,7 @@
 const esbuild = require('esbuild');
 const fs = require('fs-extra');
 const path = require('path');
+const crypto = require('crypto');
 const sharp = require('sharp');
 const pngToIco = require('png-to-ico');
 const { execFile } = require('child_process');
@@ -10,13 +11,16 @@ const { appBuilderPath } = require('app-builder-bin');
 const execFileAsync = promisify(execFile);
 
 const isProduction = process.argv.includes('--production');
+const includePyodide = process.argv.includes('--with-pyodide');
 
 // Source and output directories
 const appDir = __dirname;
 const outDir = path.join(__dirname, 'dist');
 const iconSourceDir = path.join(appDir, 'assets');
 const iconOutputDir = path.join(appDir, 'build', 'icons');
+const iconHashFile = path.join(iconOutputDir, '.icon-hash');
 const docFiles = ['README.md', 'FUNCTIONAL_MANUAL.md', 'TECHNICAL_MANUAL.md', 'CHANGELOG.md'];
+const LAZY_ICON_SETS = ['lucide', 'heroicons', 'feather', 'fontawesome', 'material'];
 
 const DEFAULT_ICON_SVG = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
@@ -69,6 +73,76 @@ const DEFAULT_ICON_SVG = `<?xml version="1.0" encoding="UTF-8"?>
   </g>
 </svg>`;
 
+/**
+ * Redirects React imports inside lazy-loaded icon chunks to the shared runtime
+ * exposed by IconProvider so React is never duplicated across icon bundles.
+ */
+function createSharedReactShimPlugin() {
+  return {
+    name: 'shared-react-shim',
+    setup(build) {
+      build.onResolve({ filter: /^react$/ }, () => ({
+        path: 'react',
+        namespace: 'shared-react-shim',
+      }));
+      build.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({
+        path: 'react/jsx-runtime',
+        namespace: 'shared-react-shim',
+      }));
+      build.onLoad({ filter: /^react$/, namespace: 'shared-react-shim' }, () => ({
+        contents: 'module.exports = window.__LOCAL_LLM_REACT__;',
+        loader: 'js',
+      }));
+      build.onLoad({ filter: /^react\/jsx-runtime$/, namespace: 'shared-react-shim' }, () => ({
+        contents: 'module.exports = window.__LOCAL_LLM_JSX_RUNTIME__;',
+        loader: 'js',
+      }));
+    },
+  };
+}
+
+async function buildTailwindCss(minify) {
+  const tailwindCli = require.resolve('tailwindcss/lib/cli.js');
+  const args = [
+    tailwindCli,
+    '-c', path.join(appDir, 'tailwind.config.js'),
+    '-i', path.join(appDir, 'input.css'),
+    '-o', path.join(outDir, 'styles.css'),
+  ];
+  if (minify) {
+    args.push('--minify');
+  }
+  await execFileAsync(process.execPath, args, { cwd: appDir });
+}
+
+async function buildLazyIconSets(minify) {
+  const iconsOutDir = path.join(outDir, 'icons');
+  await fs.ensureDir(iconsOutDir);
+  const sharedReactPlugin = createSharedReactShimPlugin();
+
+  await Promise.all(
+    LAZY_ICON_SETS.map((setName) =>
+      esbuild.build({
+        entryPoints: [path.join(appDir, 'components', 'iconSets', `${setName}.tsx`)],
+        bundle: true,
+        format: 'iife',
+        platform: 'browser',
+        target: 'chrome120',
+        outfile: path.join(iconsOutDir, `${setName}.js`),
+        jsx: 'automatic',
+        loader: { '.tsx': 'tsx', '.ts': 'ts' },
+        minify,
+        sourcemap: !minify,
+        treeShaking: true,
+        define: {
+          'process.env.NODE_ENV': minify ? '"production"' : '"development"',
+        },
+        plugins: [sharedReactPlugin],
+      })
+    )
+  );
+}
+
 async function collectSvgFiles(dir, results = []) {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
@@ -106,6 +180,26 @@ function isValidSvg(content) {
   return /<svg[\s>]/i.test(content) && /<\/svg>/i.test(content);
 }
 
+function computeSvgHash(svgContent) {
+  return crypto.createHash('sha256').update('icon-v1:').update(svgContent).digest('hex');
+}
+
+async function hasCachedPlatformIcons(expectedHash) {
+  try {
+    if (!(await fs.pathExists(iconHashFile))) return false;
+    const cachedHash = (await fs.readFile(iconHashFile, 'utf8')).trim();
+    if (cachedHash !== expectedHash) return false;
+
+    const requiredAssets = ['icon.ico', 'icon.icns', 'icon.png'];
+    const checks = await Promise.all(
+      requiredAssets.map((file) => fs.pathExists(path.join(iconOutputDir, file)))
+    );
+    return checks.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
 async function renderSvgToPng(svgContent, size) {
   return sharp(Buffer.from(svgContent)).resize(size, size, {
     fit: 'contain',
@@ -114,7 +208,7 @@ async function renderSvgToPng(svgContent, size) {
 }
 
 async function generateNativeIcon(format, pngInputs, outputPath) {
-  if (!(fs.existsSync(appBuilderPath))) {
+  if (!fs.existsSync(appBuilderPath)) {
     throw new Error(`app-builder binary not found at ${appBuilderPath}`);
   }
 
@@ -143,7 +237,7 @@ async function generateNativeIcon(format, pngInputs, outputPath) {
   }
 }
 
-async function writePlatformIcons(svgContent, originDescription) {
+async function writePlatformIcons(svgContent, originDescription, svgHash) {
   await fs.ensureDir(iconOutputDir);
   await fs.emptyDir(iconOutputDir);
 
@@ -188,6 +282,7 @@ async function writePlatformIcons(svgContent, originDescription) {
     iconVariants[16],
   ]);
   await fs.writeFile(path.join(iconOutputDir, 'icon.ico'), icoBuffer);
+  await fs.writeFile(iconHashFile, svgHash, 'utf8');
 
   console.log(`[icon] Generated platform icons from ${originDescription}.`);
 }
@@ -214,13 +309,20 @@ async function ensurePlatformIcons() {
     console.warn(`[icon] ${error.message}. Falling back to the default icon.`);
   }
 
+  const svgHash = computeSvgHash(svgContent);
+  if (await hasCachedPlatformIcons(svgHash)) {
+    console.log(`[icon] Platform icons up to date (${originDescription}); skipping regeneration.`);
+    return;
+  }
+
   try {
-    await writePlatformIcons(svgContent, originDescription);
+    await writePlatformIcons(svgContent, originDescription, svgHash);
   } catch (error) {
     if (!usingFallback) {
       console.error(`[icon] Failed to generate icons from ${originDescription}: ${error.message}. Falling back to default icon.`);
       try {
-        await writePlatformIcons(DEFAULT_ICON_SVG, 'built-in fallback icon');
+        const fallbackHash = computeSvgHash(DEFAULT_ICON_SVG);
+        await writePlatformIcons(DEFAULT_ICON_SVG, 'built-in fallback icon', fallbackHash);
       } catch (fallbackError) {
         console.error(`[icon] Failed to generate fallback icon set: ${fallbackError.message}`);
       }
@@ -231,68 +333,74 @@ async function ensurePlatformIcons() {
 }
 
 async function build() {
+  const buildStart = Date.now();
   // Clean the output directory
   await fs.emptyDir(outDir);
 
-  // Ensure platform-specific icons are generated from the SVG source.
+  // Ensure platform-specific icons are generated (cached when SVG hasn't changed).
   await ensurePlatformIcons();
 
   // Copy index.html and documentation to the output directory
   await fs.copy(path.join(appDir, 'index.html'), path.join(outDir, 'index.html'));
-  for (const file of docFiles) {
-    await fs.copy(path.join(appDir, file), path.join(outDir, file));
+  await Promise.all(
+    docFiles.map((file) => fs.copy(path.join(appDir, file), path.join(outDir, file)))
+  );
+
+  // Copy Pyodide assets only when explicitly requested (browser-only mode).
+  // The Electron desktop app executes Python natively via IPC.
+  if (includePyodide) {
+    const pyodidePackagePath = path.dirname(require.resolve('pyodide/package.json'));
+    await fs.copy(pyodidePackagePath, path.join(outDir, 'pyodide'));
+    console.log('[build] Copied Pyodide assets (--with-pyodide).');
   }
 
-
-  // Copy Pyodide assets
-  const pyodidePackagePath = path.dirname(require.resolve('pyodide/package.json'));
-  await fs.copy(pyodidePackagePath, path.join(outDir, 'pyodide'));
-
-  // Build main process
-  await esbuild.build({
-    entryPoints: [path.join(appDir, 'electron/main.ts')],
-    bundle: true,
-    platform: 'node',
-    target: 'node18', // Corresponds to Electron 28+
-    outfile: path.join(outDir, 'main.js'),
-    external: ['electron'], // Exclude electron from the bundle
-    minify: isProduction,
-    sourcemap: !isProduction,
-  });
-
-  // Build preload script
-  await esbuild.build({
-    entryPoints: [path.join(appDir, 'electron/preload.ts')],
-    bundle: true,
-    platform: 'node',
-    target: 'node18',
-    outfile: path.join(outDir, 'preload.js'),
-    external: ['electron'],
-    minify: isProduction,
-    sourcemap: !isProduction,
-  });
-
-  // Build renderer process
-  await esbuild.build({
-    entryPoints: [path.join(appDir, 'index.tsx')],
-    bundle: true,
-    platform: 'browser',
-    target: 'chrome120', // Corresponds to Electron 28+
-    outfile: path.join(outDir, 'renderer.js'),
-    jsx: 'automatic',
-    loader: {
+  // Run Tailwind CSS compilation, main, preload, renderer, and lazy icon-set builds in parallel
+  await Promise.all([
+    buildTailwindCss(isProduction),
+    esbuild.build({
+      entryPoints: [path.join(appDir, 'electron/main.ts')],
+      bundle: true,
+      platform: 'node',
+      target: 'node18', // Corresponds to Electron 28+
+      outfile: path.join(outDir, 'main.js'),
+      external: ['electron'], // Exclude electron from the bundle
+      minify: isProduction,
+      sourcemap: !isProduction,
+    }),
+    esbuild.build({
+      entryPoints: [path.join(appDir, 'electron/preload.ts')],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      outfile: path.join(outDir, 'preload.js'),
+      external: ['electron'],
+      minify: isProduction,
+      sourcemap: !isProduction,
+    }),
+    esbuild.build({
+      entryPoints: [path.join(appDir, 'index.tsx')],
+      bundle: true,
+      platform: 'browser',
+      target: 'chrome120', // Corresponds to Electron 28+
+      outfile: path.join(outDir, 'renderer.js'),
+      jsx: 'automatic',
+      loader: {
         '.tsx': 'tsx',
         '.ts': 'ts',
-    },
-    minify: isProduction,
-    sourcemap: !isProduction,
-    define: {
-      'process.env.NODE_ENV': isProduction ? '"production"' : '"development"',
-    },
-    external: [],
-  });
+      },
+      minify: isProduction,
+      sourcemap: !isProduction,
+      treeShaking: true,
+      define: {
+        'process.env.NODE_ENV': isProduction ? '"production"' : '"development"',
+      },
+      external: [],
+    }),
+    buildLazyIconSets(isProduction),
+  ]);
 
-  console.log('Build successful!');
+  const elapsedSec = ((Date.now() - buildStart) / 1000).toFixed(2);
+  console.log(`Build successful (${isProduction ? 'production' : 'development'}) in ${elapsedSec}s!`);
 }
 
 build().catch((err) => {

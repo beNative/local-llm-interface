@@ -5,9 +5,9 @@ import * as electron from 'electron';
 import { autoUpdater } from 'electron-updater';
 import * as path from 'path';
 import * as fs from 'fs';
-import { readdir, stat, readFile, writeFile, mkdir, copyFile, rename, unlink } from 'fs/promises';
+import { readdir, stat, readFile, writeFile, appendFile, mkdir, copyFile, rename, unlink } from 'fs/promises';
 import * as os from 'os';
-import { spawn, exec } from 'child_process';
+import { spawn, exec, type ChildProcess } from 'child_process';
 import * as crypto from 'crypto';
 import { pathToFileURL } from 'url';
 import { request as httpRequest } from 'http';
@@ -511,45 +511,127 @@ let previousCpuTimes = os.cpus().map(cpu => {
     return { total, idle: cpu.times.idle };
 });
 
-const getGpuStatsNvidia = (): Promise<{ usage: number, name?: string, isUnified?: boolean, memory: { used: number, total: number } }> => {
-    return new Promise((resolve) => {
-        // Query more fields: name, usage, used, total, and c2c.mode (for unified memory detection)
-        const smi = spawn('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total,c2c.mode', '--format=csv,noheader,nounits']);
-        let stdout = '';
-        smi.stdout.on('data', (data) => { stdout += data.toString(); });
-        smi.on('error', () => { resolve({ usage: -1, memory: { used: 0, total: 0 } }); });
-        smi.on('close', (code) => {
-            if (code === 0) {
-                const parts = stdout.trim().split(',').map(s => s.trim());
-                if (parts.length >= 4) {
-                    const name = parts[0];
-                    const usage = parseFloat(parts[1]);
-                    const used = parseFloat(parts[2]);
-                    const total = parseFloat(parts[3]);
-                    const c2cMode = parts[4]; // Optional field
+interface GpuStatsResult {
+    usage: number;
+    name?: string;
+    isUnified?: boolean;
+    memory: { used: number; total: number };
+}
 
-                    const isUnified = c2cMode === 'Enabled' || 
-                                     name.toLowerCase().includes('blackwell') || 
-                                     name.toLowerCase().includes('grace') || 
-                                     name.toLowerCase().includes('dgx spark');
+const EMPTY_GPU_STATS: GpuStatsResult = { usage: -1, memory: { used: 0, total: 0 } };
 
-                    return resolve({ 
-                        name,
-                        isUnified,
-                        usage: isNaN(usage) ? -1 : usage, 
-                        memory: { 
-                            used: isNaN(used) ? 0 : used * 1024 * 1024, 
-                            total: isNaN(total) ? 0 : total * 1024 * 1024
-                        } 
-                    });
-                }
-            }
-            resolve({ usage: -1, memory: { used: 0, total: 0 } });
-        });
-    });
+let nvidiaMonitorProcess: ChildProcess | null = null;
+let nvidiaMonitorAvailable: boolean | null = null;
+let nvidiaUseLegacyQuery = false;
+let latestNvidiaStats: GpuStatsResult | null = null;
+let cachedStaticGpuStats: GpuStatsResult | null = null;
+let staticGpuStatsPromise: Promise<GpuStatsResult> | null = null;
+
+const parseNvidiaCsvLine = (line: string): GpuStatsResult | null => {
+    const trimmed = line.trim();
+    if (!trimmed) return null;
+    const parts = trimmed.split(',').map(s => s.trim());
+    if (parts.length < 4) return null;
+
+    const name = parts[0];
+    const usage = parseFloat(parts[1]);
+    const used = parseFloat(parts[2]);
+    const total = parseFloat(parts[3]);
+    const c2cMode = parts[4]; // Optional field
+
+    if (isNaN(used) && isNaN(total) && isNaN(usage)) {
+        return null;
+    }
+
+    const isUnified = c2cMode === 'Enabled' ||
+        name.toLowerCase().includes('blackwell') ||
+        name.toLowerCase().includes('grace') ||
+        name.toLowerCase().includes('dgx spark');
+
+    return {
+        name,
+        isUnified,
+        usage: isNaN(usage) ? -1 : usage,
+        memory: {
+            used: isNaN(used) ? 0 : used * 1024 * 1024,
+            total: isNaN(total) ? 0 : total * 1024 * 1024,
+        },
+    };
 };
 
-const getGpuStatsMac = (): Promise<{ usage: number, name?: string, isUnified: boolean, memory: { used: number, total: number } }> => {
+const stopNvidiaMonitor = () => {
+    if (nvidiaMonitorProcess) {
+        try {
+            nvidiaMonitorProcess.kill();
+        } catch {
+            // Process may already have exited
+        }
+        nvidiaMonitorProcess = null;
+    }
+};
+
+const startNvidiaMonitor = () => {
+    const platform = os.platform();
+    if (platform !== 'win32' && platform !== 'linux') return;
+    if (nvidiaMonitorAvailable === false || nvidiaMonitorProcess) return;
+
+    const queryFields = nvidiaUseLegacyQuery
+        ? 'name,utilization.gpu,memory.used,memory.total'
+        : 'name,utilization.gpu,memory.used,memory.total,c2c.mode';
+
+    let receivedData = false;
+    let buffer = '';
+
+    try {
+        const proc = spawn(
+            'nvidia-smi',
+            [`--query-gpu=${queryFields}`, '--format=csv,noheader,nounits', '-l', '2'],
+            { windowsHide: true }
+        );
+        nvidiaMonitorProcess = proc;
+
+        proc.stdout?.on('data', (chunk) => {
+            buffer += chunk.toString();
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+                const parsed = parseNvidiaCsvLine(line);
+                if (parsed) {
+                    receivedData = true;
+                    nvidiaMonitorAvailable = true;
+                    latestNvidiaStats = parsed;
+                }
+            }
+        });
+
+        proc.on('error', () => {
+            if (nvidiaMonitorProcess === proc) {
+                nvidiaMonitorProcess = null;
+            }
+            nvidiaMonitorAvailable = false;
+        });
+
+        proc.on('close', (code) => {
+            if (nvidiaMonitorProcess === proc) {
+                nvidiaMonitorProcess = null;
+            }
+            if (!receivedData) {
+                if (!nvidiaUseLegacyQuery && code !== 0) {
+                    // Retry once without c2c.mode for older NVIDIA drivers
+                    nvidiaUseLegacyQuery = true;
+                    startNvidiaMonitor();
+                } else if (code !== 0) {
+                    nvidiaMonitorAvailable = false;
+                }
+            }
+        });
+    } catch {
+        nvidiaMonitorProcess = null;
+        nvidiaMonitorAvailable = false;
+    }
+};
+
+const getGpuStatsMac = (): Promise<GpuStatsResult> => {
     return new Promise((resolve) => {
         const profiler = spawn('system_profiler', ['SPDisplaysDataType']);
         let stdout = '';
@@ -574,45 +656,88 @@ const getGpuStatsMac = (): Promise<{ usage: number, name?: string, isUnified: bo
     });
 };
 
-const getGpuStatsWinGeneric = (): Promise<{ usage: number, memory: { used: number, total: number } }> => {
+const getGpuStatsWinGeneric = (): Promise<GpuStatsResult> => {
     return new Promise((resolve) => {
-        const wmic = spawn('wmic', ['path', 'win32_VideoController', 'get', 'AdapterRAM']);
+        const ps = spawn(
+            'powershell.exe',
+            [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                '(Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1).AdapterRAM',
+            ],
+            { windowsHide: true }
+        );
         let stdout = '';
-        wmic.stdout.on('data', (data) => { stdout += data.toString(); });
-        wmic.on('close', () => {
-            const lines = stdout.trim().split('\n');
-            const ram = lines.length > 1 ? parseInt(lines[1].trim(), 10) : 0;
-            resolve({
-                usage: -1,
-                memory: {
-                    used: 0,
-                    total: isNaN(ram) ? 0 : ram
-                }
+        ps.stdout.on('data', (data) => { stdout += data.toString(); });
+        ps.on('close', (code) => {
+            const ram = parseInt(stdout.trim(), 10);
+            if (code === 0 && !isNaN(ram) && ram > 0) {
+                resolve({ usage: -1, memory: { used: 0, total: ram } });
+                return;
+            }
+            // Fallback to wmic for older Windows environments where CIM query fails
+            const wmic = spawn('wmic', ['path', 'win32_VideoController', 'get', 'AdapterRAM'], { windowsHide: true });
+            let wmicOut = '';
+            wmic.stdout.on('data', (data) => { wmicOut += data.toString(); });
+            wmic.on('close', () => {
+                const lines = wmicOut.trim().split('\n');
+                const fallbackRam = lines.length > 1 ? parseInt(lines[1].trim(), 10) : 0;
+                resolve({
+                    usage: -1,
+                    memory: {
+                        used: 0,
+                        total: isNaN(fallbackRam) ? 0 : fallbackRam
+                    }
+                });
             });
+            wmic.on('error', () => resolve(EMPTY_GPU_STATS));
         });
-        wmic.on('error', () => resolve({ usage: -1, memory: { used: 0, total: 0 } }));
+        ps.on('error', () => resolve(EMPTY_GPU_STATS));
     });
 };
 
-const getGpuStats = async (): Promise<{ usage: number, memory: { used: number, total: number } }> => {
+const getCachedStaticGpuStats = async (fetcher: () => Promise<GpuStatsResult>): Promise<GpuStatsResult> => {
+    if (cachedStaticGpuStats) {
+        return cachedStaticGpuStats;
+    }
+    if (!staticGpuStatsPromise) {
+        staticGpuStatsPromise = fetcher()
+            .then((stats) => {
+                cachedStaticGpuStats = stats;
+                return stats;
+            })
+            .catch(() => EMPTY_GPU_STATS)
+            .finally(() => {
+                staticGpuStatsPromise = null;
+            });
+    }
+    return staticGpuStatsPromise;
+};
+
+const getGpuStats = async (): Promise<GpuStatsResult> => {
     const platform = os.platform();
-    
+
     if (platform === 'darwin') {
-        return getGpuStatsMac();
+        return getCachedStaticGpuStats(getGpuStatsMac);
     }
 
     if (platform === 'win32' || platform === 'linux') {
-        const nvidia = await getGpuStatsNvidia();
-        if (nvidia.usage !== -1 || nvidia.memory.total > 0) {
-            return nvidia;
+        if (nvidiaMonitorAvailable !== false) {
+            if (!nvidiaMonitorProcess) {
+                startNvidiaMonitor();
+            }
+            if (latestNvidiaStats) {
+                return latestNvidiaStats;
+            }
         }
 
-        if (platform === 'win32') {
-            return getGpuStatsWinGeneric();
+        if (platform === 'win32' && nvidiaMonitorAvailable === false) {
+            return getCachedStaticGpuStats(getGpuStatsWinGeneric);
         }
     }
 
-    return { usage: -1, memory: { used: 0, total: 0 } };
+    return EMPTY_GPU_STATS;
 };
 
 const createWindow = () => {
@@ -650,10 +775,11 @@ const createWindow = () => {
   });
 
 
-  // System-wide Stats Monitoring
-  const statsInterval = setInterval(async () => {
-    if (mainWindow.isDestroyed()) {
-      clearInterval(statsInterval);
+  // System-wide Stats Monitoring (automatically paused while window is minimized or hidden)
+  let statsInterval: ReturnType<typeof setInterval> | null = null;
+
+  const emitSystemStats = async () => {
+    if (mainWindow.isDestroyed() || mainWindow.isMinimized() || !mainWindow.isVisible()) {
       return;
     }
 
@@ -670,7 +796,7 @@ const createWindow = () => {
 
         const totalDiff = total - prevCpu.total;
         const idleDiff = idle - prevCpu.idle;
-        
+
         const usage = (totalDiff > 0) ? (1 - idleDiff / totalDiff) * 100 : 0;
         totalCpuUsage += usage;
 
@@ -682,6 +808,8 @@ const createWindow = () => {
     const usedSystemMem = totalSystemMem - os.freemem();
     const gpuStats = await getGpuStats();
 
+    if (mainWindow.isDestroyed()) return;
+
     mainWindow.webContents.send('system-stats-update', {
       cpu: avgCpuUsage,
       memory: {
@@ -691,7 +819,42 @@ const createWindow = () => {
       gpu: gpuStats.usage,
       vram: { ...gpuStats.memory, isUnified: gpuStats.isUnified },
     });
-  }, 2000); // Send stats every 2 seconds
+  };
+
+  const startStatsPolling = () => {
+    if (statsInterval || mainWindow.isDestroyed()) return;
+    startNvidiaMonitor();
+    statsInterval = setInterval(() => {
+      void emitSystemStats();
+    }, 2000);
+  };
+
+  const stopStatsPolling = () => {
+    if (statsInterval) {
+      clearInterval(statsInterval);
+      statsInterval = null;
+    }
+    stopNvidiaMonitor();
+  };
+
+  startStatsPolling();
+
+  mainWindow.on('minimize', stopStatsPolling);
+  mainWindow.on('hide', stopStatsPolling);
+  mainWindow.on('restore', () => {
+    startStatsPolling();
+    void emitSystemStats();
+  });
+  mainWindow.on('show', () => {
+    startStatsPolling();
+    void emitSystemStats();
+  });
+  mainWindow.on('closed', () => {
+    stopStatsPolling();
+    if (mainWindowInstance === mainWindow) {
+      mainWindowInstance = null;
+    }
+  });
 
   // Load the app's index.html file.
   mainWindow.loadFile(indexPath);
@@ -865,46 +1028,53 @@ electron.app.whenReady().then(() => {
         return { python, java, nodejs, delphi };
     });
 
+    // Serialized non-blocking file logger
+    let logWriteQueue: Promise<void> = Promise.resolve();
+
     electron.ipcMain.handle('log:write', (_, entry: { timestamp: string, level: string, message: string }) => {
-        try {
-            const logDir = electron.app.getPath('userData');
-            const date = new Date().toISOString().split('T')[0];
-            const logFile = path.join(logDir, `local-llm-interface-${date}.log`);
-            const formatted = `[${entry.timestamp}] [${entry.level}] ${entry.message}\n`;
-            fs.appendFileSync(logFile, formatted);
-        } catch (error) {
+        const logDir = electron.app.getPath('userData');
+        const date = new Date().toISOString().split('T')[0];
+        const logFile = path.join(logDir, `local-llm-interface-${date}.log`);
+        const formatted = `[${entry.timestamp}] [${entry.level}] ${entry.message}\n`;
+
+        const writeOp = logWriteQueue
+            .catch(() => undefined)
+            .then(() => appendFile(logFile, formatted, 'utf-8'));
+
+        logWriteQueue = writeOp.catch((error) => {
             console.error('Failed to write to log file:', error);
-            // We can't easily inform the renderer from here without a potential loop,
-            // so we'll just log to the main process console.
-            throw error; // Throw error back to renderer
-        }
+        });
+
+        return writeOp;
     });
 
-    // Log retention: clean up log files older than 7 days on startup
-    try {
-        const LOG_RETENTION_DAYS = 7;
-        const logDir = electron.app.getPath('userData');
-        const cutoff = Date.now() - LOG_RETENTION_DAYS * 86400000;
-        const logFilePattern = /^local-llm-interface-\d{4}-\d{2}-\d{2}\.log$/;
-        const files = fs.readdirSync(logDir);
-        let cleaned = 0;
-        for (const file of files) {
-            if (!logFilePattern.test(file)) continue;
-            const filePath = path.join(logDir, file);
-            try {
-                const fileStat = fs.statSync(filePath);
-                if (fileStat.mtimeMs < cutoff) {
-                    fs.unlinkSync(filePath);
-                    cleaned++;
-                }
-            } catch { /* skip unreadable files */ }
+    // Log retention: asynchronously clean up log files older than 7 days on startup
+    void (async () => {
+        try {
+            const LOG_RETENTION_DAYS = 7;
+            const logDir = electron.app.getPath('userData');
+            const cutoff = Date.now() - LOG_RETENTION_DAYS * 86400000;
+            const logFilePattern = /^local-llm-interface-\d{4}-\d{2}-\d{2}\.log$/;
+            const files = await readdir(logDir);
+            let cleaned = 0;
+            for (const file of files) {
+                if (!logFilePattern.test(file)) continue;
+                const filePath = path.join(logDir, file);
+                try {
+                    const fileStat = await stat(filePath);
+                    if (fileStat.mtimeMs < cutoff) {
+                        await unlink(filePath);
+                        cleaned++;
+                    }
+                } catch { /* skip unreadable files */ }
+            }
+            if (cleaned > 0) {
+                console.log(`[log-retention] Cleaned up ${cleaned} log file(s) older than ${LOG_RETENTION_DAYS} days.`);
+            }
+        } catch (error) {
+            console.warn('[log-retention] Failed to clean old log files:', error);
         }
-        if (cleaned > 0) {
-            console.log(`[log-retention] Cleaned up ${cleaned} log file(s) older than ${LOG_RETENTION_DAYS} days.`);
-        }
-    } catch (error) {
-        console.warn('[log-retention] Failed to clean old log files:', error);
-    }
+    })();
 
     electron.ipcMain.handle('python:run', async (_, code: string): Promise<{ stdout: string; stderr: string }> => {
         const settings: any = readSettings();
@@ -1657,5 +1827,6 @@ electron.app.on('window-all-closed', () => {
 });
 
 electron.app.on('will-quit', () => {
+  stopNvidiaMonitor();
   electron.globalShortcut.unregisterAll();
 });

@@ -577,11 +577,30 @@ const AppContent: React.FC = () => {
     logger.debug(`Application scale set to: ${scale}%`);
   }, [config?.themeOverrides?.scale]);
 
-  // Effect to apply control density.
+  // Effect to apply control density (with brief scoped transition only on user changes).
+  const hasAppliedInitialDensityRef = useRef(false);
   useEffect(() => {
       const density = config?.themeOverrides?.density || 'normal';
-      document.documentElement.setAttribute('data-density', density);
+      const rootEl = document.documentElement;
+      const previousDensity = rootEl.getAttribute('data-density');
+      let transitionTimer: number | undefined;
+
+      if (hasAppliedInitialDensityRef.current && previousDensity !== density) {
+          rootEl.classList.add('density-transitioning');
+          transitionTimer = window.setTimeout(() => {
+              rootEl.classList.remove('density-transitioning');
+          }, 250);
+      }
+
+      rootEl.setAttribute('data-density', density);
+      hasAppliedInitialDensityRef.current = true;
       logger.debug(`Application density set to: ${density}`);
+
+      return () => {
+          if (transitionTimer !== undefined) {
+              window.clearTimeout(transitionTimer);
+          }
+      };
   }, [config?.themeOverrides?.density]);
 
   useEffect(() => {
