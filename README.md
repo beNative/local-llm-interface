@@ -58,6 +58,7 @@ A user-friendly desktop application to chat with locally installed LLMs serviced
 2.  Clone the repository: `git clone <repository_url>`
 3.  Install dependencies: `npm install`
 4.  Run in watch mode: `npm run dev` (or build and run once with `npm start`)
+5.  Run quality checks: `npm run typecheck` and `npm test`
 
 ### Packaged Application
 

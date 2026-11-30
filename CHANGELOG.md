@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - **Production & Web Build Scripts**: Added `npm run build:prod` (minified, no sourcemaps) and `npm run build:web` (opt-in `--with-pyodide` for browser-only deployments), and updated all `package*` and `publish` scripts to build in production mode.
 - **Command Palette File Index Caching & Refresh**: Cached indexed project files in `CommandPalette` (60-second TTL, invalidated when project definitions change) and added a manual refresh button in the palette search header.
 - **Provider Backend Engine / API Flavor**: Added an explicit `engine` field (`ollama`, `lmstudio`, `openai`, `google-gemini`, `custom`) to `LLMProviderConfig` and `ProviderEditorModal`, so cloned or custom Ollama and LM Studio profiles retain full engine-specific metadata (`/api/show`, `/api/v0/models`), `num_ctx`/`num_predict` options, and provider icons.
+- **Automated Vitest Unit Test Suite & Typecheck Gate**: Added Vitest (`npm test`, `npm run test:watch`) and `npm run typecheck` (`tsc --noEmit`), with 6 unit test suites (27 tests) covering `thoughtParser`, `providerEngine`, `shortcuts`, `sessionStorageService` + `electron/storage`, `pathSecurity` / `processRunner` / `telemetry`, and `llmService` SSE streaming.
+- **CI Quality Gates & macOS Apple Silicon (`arm64`) Builds**: Added `package:mac:arm64` and `macOS arm64` build matrix entries plus mandatory `quality` jobs (`typecheck` + `test`) in both `.github/workflows/build.yml` and `.github/workflows/release.yml`, and switched release builds to `npm run build:prod`.
 
 ### Changed
 - **Production Packaging & Bundle Footprint (−92% `dist/` Size)**: Switched Electron packaging to minified production builds, excluded `*.map` sourcemaps from installers, and made the 13.4 MB Pyodide bundle opt-in (`--with-pyodide`) since desktop builds run Python natively via IPC. Switched `react-feather` to tree-shaken named imports.
@@ -19,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - **Non-Blocking Async File Logging**: Converted `log:write` from synchronous `fs.appendFileSync` to a serialized asynchronous `fs/promises.appendFile` queue and made startup log-retention cleanup asynchronous.
 - **Expanded Local Tokenizer Coverage & Deduplication**: Added tokenizer mappings for Qwen, DeepSeek, Gemma, and Phi models in `tokenizerService.ts`, deduplicated concurrent `from_pretrained` downloads, and added a 5-minute cooldown after failed/offline loads.
 - **Exact OpenAI-Compatible Streaming Token Usage**: Added `stream_options: { include_usage: true }` to streaming chat requests so OpenAI, LM Studio, Ollama, vLLM, and llama.cpp return accurate prompt/completion usage metrics.
+- **Modularized Core Architecture**: Split monolithic files into focused modules — `electron/main.ts` (~1,940 → 391 lines via `electron/storage.ts`, `processRunner.ts`, `pathSecurity.ts`, `toolchains.ts`, `telemetry.ts`, `ipc/api.ts`, `ipc/projects.ts`), `ChatView.tsx` (1,608 → 654 lines via `components/chat/*` and `utils/thoughtParser.ts`), `SettingsPanel.tsx` (`components/settings/*`), and `App.tsx` (`hooks/useStreamingDrafts.ts`, `hooks/useSidebarResize.ts`).
 
 ### Security
 - **Renderer Sandbox & Content Security Policy**: Enabled `sandbox: true` on Electron's `BrowserWindow` and added a strict Content Security Policy (`CSP`) meta tag to `index.html`.
@@ -32,7 +35,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Google Gemini SDK Integration**: Fixed `fetchModels` to use the configured Settings API key (`getApiKey`) and dynamically list models via `ai.models.list()` (with updated Gemini 2.5/2.0 fallback list); fixed `streamChatCompletionGemini` to iterate the `AsyncGenerator` directly, forward `thinkingConfig` and `abortSignal`, capture `chunk.usageMetadata` and streaming `thought` parts, and safely parse tool call arguments with `try/catch`.
-- **React Rules of Hooks in `ModelSelector`**: Extracted `DetailPill` into a dedicated component so `useTooltipTrigger` is never called inside `.map()`.
+- **React Rules of Hooks in `ModelSelector` & `SettingsPanel`**: Extracted `DetailPill` (`ModelSelector.tsx`) and `ColorSwatchButton` (`components/settings/ColorSelector.tsx`) into dedicated components so `useTooltipTrigger` is never called inside `.map()`.
+- **Repository-Wide TypeScript Cleanliness**: Resolved all remaining `tsc --noEmit` errors across `KeyboardShortcutsEditor`, `SettingsPanel`, `StatusBar`, `ToastProvider`, `instrumentation`, and `pyodideService`, and guarded `window` access in `services/logger.ts` for Node/test environments.
 - **Model Switcher Dropdown Subtitle**: Replaced non-existent `model.providerId` with `model.owned_by || provider?.name` in `ChatView.tsx`.
 - **Quoted Terminal Commands in Project Agent**: Switched `project:run-command` from `command.split(' ')` to shell-aware `runShellCommand()` so commands containing quoted arguments (e.g., `git commit -m "fix bug"`) execute reliably.
 - **Toolchain Detection on Windows & JDK**: Updated `detectPythonInterpreters` to match any Windows drive letter (`[A-Za-z]:\\`) instead of only `C:`, and updated `detectJavaCompilers` to capture `stderr` where `java -version` writes its output.

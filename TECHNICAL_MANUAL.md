@@ -25,12 +25,20 @@ The application is an [Electron](https://www.electronjs.org/) application that w
 
 - `dist/`: The output directory for all bundled and copied files, which Electron runs.
 - `electron/`: Contains code for the Electron-specific parts.
-  - `main.ts`: The main process entry point.
+  - `main.ts`: Window lifecycle, settings/session/shortcut/logging/updater IPC orchestration.
   - `preload.ts`: The context bridge script.
+  - `storage.ts`: Atomic writes, settings cache, per-session disk storage, and legacy migration.
+  - `processRunner.ts`: Subprocess/shell runners with timeout and output truncation.
+  - `pathSecurity.ts`: Canonical `realpathSync`-based project path containment checks.
+  - `toolchains.ts`: Cross-platform Python, Java, Node.js, and Delphi detection.
+  - `telemetry.ts`: Lifecycle-aware CPU, RAM, and GPU/VRAM monitoring.
+  - `ipc/api.ts` & `ipc/projects.ts`: Modular API-client and project-management IPC handlers.
 - `src/` (aliased in `esbuild.config.js` to root): Contains all the React application source code.
-  - `components/`: Reusable React components (including `components/iconSets/` for lazy-loaded icon packs).
-  - `services/`: Modules for handling business logic (API calls, logging, etc.).
-  - `hooks/`: Reusable React hooks.
+  - `components/`: Reusable React components (including `components/chat/`, `components/settings/`, and `components/iconSets/`).
+  - `services/`: Modules for handling business logic (API calls, logging, tokenization, etc.).
+  - `hooks/`: Reusable React hooks (including `useStreamingDrafts`, `useSidebarResize`, `useSystemStats`, `useAppUpdater`).
+  - `utils/`: Shared pure utilities (`thoughtParser.ts`, `providerEngine.ts`, `messageId.ts`).
+  - `tests/`: Vitest unit test suites (`vitest.config.ts`).
   - `types.ts`: TypeScript type definitions.
   - `constants.ts`: Application-wide constants.
   - `App.tsx`: The root React component, which manages global state.
@@ -176,4 +184,5 @@ The `esbuild.config.js` script handles the entire build process:
 3.  Copies static assets (`index.html` and documentation) to `dist/`. Pyodide assets are omitted from desktop builds by default and included only when `--with-pyodide` (or `npm run build:web`) is specified.
 4.  Runs in parallel: Tailwind CSS compilation (`input.css` -> `dist/styles.css`), main/preload/renderer bundling, and lazy icon-set chunk generation (`dist/icons/*.js`).
 5.  Development watch mode (`npm run dev` via `esbuild.dev.js`) runs esbuild and Tailwind watchers concurrently and launches Electron (stripping `ELECTRON_RUN_AS_NODE` so IDE terminals work cleanly).
-6.  Packaging scripts (`npm run package`, `npm run publish`) run `npm run build:prod` (`--production`) to emit minified bundles without sourcemaps (`!dist/**/*.map`).
+6.  Quality verification runs via `npm run typecheck` (`tsc --noEmit`) and `npm test` (`vitest run`), both enforced as required CI gates in `.github/workflows/build.yml` and `.github/workflows/release.yml` before packaging.
+7.  Packaging scripts (`npm run package`, `npm run publish`, including `package:mac:arm64` for Apple Silicon) run `npm run build:prod` (`--production`) to emit minified bundles without sourcemaps (`!dist/**/*.map`).
