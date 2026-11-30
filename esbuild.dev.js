@@ -181,11 +181,13 @@ async function dev() {
 
     console.log('[dev] Watchers active. Launching Electron...\n');
 
-    // Launch Electron
+    // Launch Electron (strip ELECTRON_RUN_AS_NODE so launching from Electron-based IDEs works)
     const electronBin = require('electron');
+    const electronEnv = { ...process.env, NODE_ENV: 'development' };
+    delete electronEnv.ELECTRON_RUN_AS_NODE;
     const child = spawn(electronBin, ['.'], {
         stdio: 'inherit',
-        env: { ...process.env, NODE_ENV: 'development' },
+        env: electronEnv,
     });
 
     const cleanup = async () => {

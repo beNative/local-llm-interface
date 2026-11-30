@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Offline-First Local Tailwind CSS Build**: Replaced the runtime Tailwind Play CDN script with a build-time Tailwind CSS (`tailwindcss` + `@tailwindcss/typography`) compilation pipeline (`tailwind.config.js`, `input.css` -> `dist/styles.css`), making styling 100% offline-ready and eliminating browser runtime CSS compilation overhead.
+- **On-Demand Lazy-Loaded Icon Sets**: Split optional icon packs (`lucide`, `heroicons`, `feather`, `fontawesome`, `material`) into standalone chunks under `dist/icons/*.js` sharing the app's React runtime, keeping only the lightweight built-in default icons in `renderer.js` and loading alternate packs dynamically when selected.
+- **Production & Web Build Scripts**: Added `npm run build:prod` (minified, no sourcemaps) and `npm run build:web` (opt-in `--with-pyodide` for browser-only deployments), and updated all `package*` and `publish` scripts to build in production mode.
+- **Command Palette File Index Caching & Refresh**: Cached indexed project files in `CommandPalette` (60-second TTL, invalidated when project definitions change) and added a manual refresh button in the palette search header.
+
+### Changed
+- **Production Packaging & Bundle Footprint (−92% `dist/` Size)**: Switched Electron packaging to minified production builds, excluded `*.map` sourcemaps from installers, and made the 13.4 MB Pyodide bundle opt-in (`--with-pyodide`) since desktop builds run Python natively via IPC. Switched `react-feather` to tree-shaken named imports.
+- **Cached Platform Icon Generation**: `esbuild.config.js` now hashes the source SVG (`build/icons/.icon-hash`) and skips regenerating `.ico`, `.icns`, and `.png` assets when unchanged, cutting incremental rebuilds to ~1 second.
+- **Scoped Density Transitions**: Replaced the global `* { transition: padding, margin, gap, border-radius }` rule with a temporary `html.density-transitioning` class active only during density switches to eliminate continuous layout transition overhead.
+- **Optimized Hardware & GPU Telemetry**: Replaced 2-second `nvidia-smi` process spawning with a single persistent `nvidia-smi -l 2` stream (with legacy-driver fallback), cached static GPU metadata on macOS (`system_profiler`) and Windows (`Get-CimInstance` with `wmic` fallback), and automatically paused telemetry polling while the window is minimized or hidden.
+- **Non-Blocking Async File Logging**: Converted `log:write` from synchronous `fs.appendFileSync` to a serialized asynchronous `fs/promises.appendFile` queue and made startup log-retention cleanup asynchronous.
+
+### Removed
+- Removed the unused CDN `<script type="importmap">` block from `index.html` and the unused legacy `vite.config.ts` file.
+
+### Fixed
+- **Dev Launch from Electron-Based IDEs**: `esbuild.dev.js` now strips `ELECTRON_RUN_AS_NODE` from the child Electron process environment so `npm run dev` launches properly from terminals inside VS Code or other Electron-based editors.
+
 ## [0.25.0] - 2026-11-23
 
 ### Added

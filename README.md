@@ -46,9 +46,9 @@ A user-friendly desktop application to chat with locally installed LLMs serviced
 
 - **Framework**: Electron
 - **Frontend**: React with TypeScript
-- **Bundler**: esbuild
-- **Styling**: TailwindCSS
-- **Python in Browser**: Pyodide
+- **Bundler**: esbuild (with lazy-loaded icon set bundles)
+- **Styling**: Local build-time TailwindCSS (`@tailwindcss/typography`, 100% offline-ready)
+- **Python in Browser (optional)**: Pyodide (via `npm run build:web`)
 
 ## Getting Started
 
@@ -57,20 +57,22 @@ A user-friendly desktop application to chat with locally installed LLMs serviced
 1.  **Prerequisites**: Node.js and npm installed.
 2.  Clone the repository: `git clone <repository_url>`
 3.  Install dependencies: `npm install`
-4.  Build the application: `npm run build`
-5.  Run the app: `npm start`
+4.  Run in watch mode: `npm run dev` (or build and run once with `npm start`)
 
 ### Packaged Application
 
-To create a distributable executable, run:
-`npm run package`
+To create a minified, sourcemap-free distributable executable, run:
+`npm run package` (runs `npm run build:prod && electron-builder`)
+
+For a browser-only production build that includes Pyodide WASM assets, run:
+`npm run build:web`
 
 The output will be in the `release/` directory. The installer will place all necessary files, including this documentation, into the installation directory.
 
 ### Application Icon
 
 - Place an SVG file (preferably named `icon.svg`) anywhere within the `assets/` directory tree.
-- Running `npm run build` automatically validates the SVG and generates platform-specific icon assets (`.icns`, `.ico`, and `.png`) under `build/icons/`.
+- Running `npm run build` automatically validates the SVG and generates platform-specific icon assets (`.icns`, `.ico`, and `.png`) under `build/icons/`, caching the result via a SHA-256 hash so unchanged icons are not regenerated on every build.
 - If no SVG is found or the file is invalid, a fallback icon is generated so packaging can still proceed.
 
 ## Release Process

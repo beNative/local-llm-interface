@@ -29,7 +29,7 @@ At the very bottom of the window, the status bar provides real-time feedback on 
 Press `Cmd+K` or `Ctrl+K`, or click the search box in the custom title bar to open the command palette. This is a powerful search interface that allows you to instantly:
 - Navigate to any view (Chat, Projects, etc.).
 - Switch to any of your past chat sessions.
-- Open any file from any of your projects in the editor.
+- Open any file from any of your projects in the editor (project file listings are cached for fast reopening, with a **Refresh** button in the search bar to rescan immediately after adding new files).
 
 Just start typing to filter the list and press `Enter` to execute the selected command.
 
@@ -58,7 +58,7 @@ The "Settings" tab allows you to configure every aspect of the application. The 
 - **Font Settings**: Change the global font family and font size for the chat interface.
 - **Application Scale**: Use the slider to adjust the overall zoom level of the application, from 80% to 150%. This is useful for adjusting readability on different screen sizes.
 - **Control Density**: Choose between "Compact," "Normal," and "Comfortable" to adjust the spacing and padding of UI elements like buttons and list items.
-- **Icon Set**: Choose from several included icon packs (Default, Lucide, Heroicons, etc.) to change the application's entire icon theme.
+- **Icon Set**: Choose from several included icon packs (Default, Lucide, Heroicons, Feather, Font Awesome, Material) to change the application's entire icon theme. Optional packs load on demand to keep startup fast.
 
 ### Content
 - **Predefined Prompts**: Create, edit, duplicate, and delete frequently used prompts that you can quickly insert into the chat input. Each prompt card features an **Edit** button (`settings` icon) to update existing text and a **Duplicate** button (`copy` icon) to create prompt variants via the interactive `PromptEditorModal`.

@@ -16,8 +16,8 @@ The application is an [Electron](https://www.electronjs.org/) application that w
   - **`electron-updater`**: Handles automatic application updates.
 - **React**: Library for building the user interface.
 - **TypeScript**: For static typing and improved code quality.
-- **esbuild**: A very fast JavaScript/TypeScript bundler used for building the main, renderer, and preload scripts.
-- **TailwindCSS**: A utility-first CSS framework for styling the application.
+- **esbuild**: A very fast JavaScript/TypeScript bundler used for building the main, renderer, preload, and lazy icon-set bundles.
+- **TailwindCSS**: A utility-first CSS framework compiled at build time (`tailwind.config.js` + `input.css` -> `dist/styles.css`) with `@tailwindcss/typography` for 100% offline-ready styling.
 - **diff-match-patch**: Library used to compute and render the diff view for AI-assisted file modifications.
 - **@xenova/transformers**: A WASM-based tokenizer service used to provide accurate, local token counts without model interaction.
 
@@ -28,14 +28,15 @@ The application is an [Electron](https://www.electronjs.org/) application that w
   - `main.ts`: The main process entry point.
   - `preload.ts`: The context bridge script.
 - `src/` (aliased in `esbuild.config.js` to root): Contains all the React application source code.
-  - `components/`: Reusable React components.
+  - `components/`: Reusable React components (including `components/iconSets/` for lazy-loaded icon packs).
   - `services/`: Modules for handling business logic (API calls, logging, etc.).
   - `hooks/`: Reusable React hooks.
   - `types.ts`: TypeScript type definitions.
   - `constants.ts`: Application-wide constants.
   - `App.tsx`: The root React component, which manages global state.
   - `index.tsx`: The entry point for the React application.
-- `esbuild.config.js`: The build script configuration.
+- `input.css` & `tailwind.config.js`: Local Tailwind CSS entry stylesheet and configuration.
+- `esbuild.config.js` & `esbuild.dev.js`: Production/development build and watch scripts.
 - `package.json`: Project metadata and dependencies.
 
 ## 4. State Management & Session Storage
@@ -141,13 +142,19 @@ To ensure precise context management, the app performs local tokenization for ma
 - **TokenizerService**: A dedicated service (`services/tokenizerService.ts`) wraps `@xenova/transformers`. It downloads and caches optimized WASM tokenizers for Llama, Gemma, Phi, and other families.
 - **Verified Status**: When a compatible model is detected, the UI displays a "Verified" checkmark in the context ring, indicating that the token count is 100% accurate and calculated locally rather than estimated via heuristics.
 
-### Hardware Monitoring
-The main process (`electron/main.ts`) periodically polls system diagnostics to provide real-time status updates to the renderer.
-- **GPU Dispatcher**: A multi-platform dispatcher handles hardware-specific commands:
-    - **NVIDIA**: Uses `nvidia-smi` to track VRAM and utilization.
-    - **Apple Silicon**: Uses `system_profiler` and `ioreg` to detect unified memory and SOC metrics.
-    - **DGX Spark / Blackwell**: Implements specific detection for unified memory architectures (NVLink-C2C).
-- **IPC Bridge**: Stats are pushed to the renderer via the `system-stats-update` channel.
+### Lazy-Loaded Icon Sets & Command Palette Caching
+- **Icon Packs (`components/IconProvider.tsx`, `components/iconSets/`)**: Only the lightweight built-in `default` SVG icons are bundled directly into `renderer.js`. Optional packs (`lucide`, `heroicons`, `feather`, `fontawesome`, `material`) are compiled into standalone chunks under `dist/icons/*.js` that share the app's React runtime and load on demand when selected, falling back seamlessly to `default` while loading.
+- **Command Palette Cache (`components/CommandPalette.tsx`)**: Indexed project files are cached in memory for 60 seconds (keyed by project signature) with an explicit refresh button in the search bar to avoid recursive disk scans on every `Cmd/Ctrl+K`.
+
+### Hardware Monitoring & Async Logging
+The main process (`electron/main.ts`) monitors system diagnostics with minimal overhead and pushes updates to the renderer via `system-stats-update`:
+- **Lifecycle-Aware Polling**: Telemetry polling and background monitors pause automatically when the window is minimized or hidden and resume immediately on restore/show.
+- **GPU Dispatcher**:
+    - **NVIDIA**: Runs a single persistent `nvidia-smi -l 2` stream process (with fallback for older drivers lacking `c2c.mode`), avoiding 2-second process spawning overhead.
+    - **Apple Silicon**: Queries `system_profiler` once and caches the static unified memory and GPU metadata.
+    - **Windows Generic Fallback**: Queries `Get-CimInstance Win32_VideoController` (falling back to `wmic`) once and caches the static adapter memory.
+    - **DGX Spark / Blackwell**: Detects unified memory architectures (NVLink-C2C).
+- **Non-Blocking File Logging**: The `log:write` IPC handler uses a serialized asynchronous `fs/promises.appendFile` queue, and 7-day log retention cleanup runs asynchronously at startup.
 
 ### Services Deep Dive
 
@@ -161,6 +168,8 @@ The main process (`electron/main.ts`) periodically polls system diagnostics to p
 
 The `esbuild.config.js` script handles the entire build process:
 1.  Cleans the `dist/` directory.
-2.  Copies static assets (`index.html`, Pyodide files, and documentation) to `dist/`.
-3.  Bundles and transpiles the TypeScript code for the main, preload, and renderer processes into JavaScript files in `dist/`.
-4.  When preparing a release, run `npm run build` followed by `npm run publish` to let `electron-builder` generate installers and upload them to the configured GitHub repository.
+2.  Generates platform icons (`.ico`, `.icns`, `.png`) from `assets/icon.svg` when changed, caching them via `build/icons/.icon-hash` so incremental builds skip redundant icon rendering.
+3.  Copies static assets (`index.html` and documentation) to `dist/`. Pyodide assets are omitted from desktop builds by default and included only when `--with-pyodide` (or `npm run build:web`) is specified.
+4.  Runs in parallel: Tailwind CSS compilation (`input.css` -> `dist/styles.css`), main/preload/renderer bundling, and lazy icon-set chunk generation (`dist/icons/*.js`).
+5.  Development watch mode (`npm run dev` via `esbuild.dev.js`) runs esbuild and Tailwind watchers concurrently and launches Electron (stripping `ELECTRON_RUN_AS_NODE` so IDE terminals work cleanly).
+6.  Packaging scripts (`npm run package`, `npm run publish`) run `npm run build:prod` (`--production`) to emit minified bundles without sourcemaps (`!dist/**/*.map`).
