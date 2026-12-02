@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.26.0] - 2026-12-02
 
 ### Added
 - **Offline-First Local Tailwind CSS Build**: Replaced the runtime Tailwind Play CDN script with a build-time Tailwind CSS (`tailwindcss` + `@tailwindcss/typography`) compilation pipeline (`tailwind.config.js`, `input.css` -> `dist/styles.css`), making styling 100% offline-ready and eliminating browser runtime CSS compilation overhead.
