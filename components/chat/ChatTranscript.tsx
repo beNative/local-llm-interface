@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
 import type { ChatMessage, Theme } from '../../types';
+import { getMessageDomId } from '../../utils/contextAnalytics';
 import BrainCircuitIcon from '../icons/BrainCircuitIcon';
 import SpinnerIcon from '../icons/SpinnerIcon';
 import { MemoizedChatMessage } from './ChatMessageItem';
@@ -17,6 +18,7 @@ export interface ChatTranscriptProps {
   retrievalStatus: 'idle' | 'retrieving';
   markdownComponents: Components;
   onRunCodeSnippet: (language: string, code: string) => void;
+  scrollToMessageRequest?: { domId: string; nonce: number } | null;
 }
 
 export const ChatTranscript = React.memo<ChatTranscriptProps>(({
@@ -28,29 +30,79 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
   retrievalStatus,
   markdownComponents,
   onRunCodeSnippet,
+  scrollToMessageRequest,
 }) => {
   const chatScrollRef = useRef<HTMLElement | null>(null);
   const isNearBottomRef = useRef(true);
   const isAutoLoadingRef = useRef(false);
   const pendingScrollRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingJumpDomIdRef = useRef<string | null>(null);
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_MESSAGES);
+  const [highlightedDomId, setHighlightedDomId] = useState<string | null>(null);
 
   const visibleMessages = useMemo(
     () => messages.filter(m => m.role !== 'system' && m.role !== 'tool'),
     [messages],
   );
 
-  useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_MESSAGES);
-    isNearBottomRef.current = true;
-    pendingScrollRestoreRef.current = null;
-  }, [sessionId]);
-
   const hiddenCount = Math.max(0, visibleMessages.length - visibleCount);
   const displayedMessages = useMemo(
     () => (hiddenCount > 0 ? visibleMessages.slice(hiddenCount) : visibleMessages),
     [visibleMessages, hiddenCount],
   );
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_MESSAGES);
+    isNearBottomRef.current = true;
+    pendingScrollRestoreRef.current = null;
+    pendingJumpDomIdRef.current = null;
+    setHighlightedDomId(null);
+  }, [sessionId]);
+
+  const scrollToDomId = useCallback((domId: string): boolean => {
+    const container = chatScrollRef.current;
+    if (!container) return false;
+    const target = container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(domId)}"]`);
+    if (!target) return false;
+    isNearBottomRef.current = false;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedDomId(domId);
+    if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    highlightTimeoutRef.current = setTimeout(() => setHighlightedDomId(null), 1800);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (!scrollToMessageRequest?.domId) return;
+    const { domId } = scrollToMessageRequest;
+    const targetIdx = visibleMessages.findIndex((m, idx) => getMessageDomId(m, idx) === domId);
+    if (targetIdx === -1) return;
+
+    const currentHidden = Math.max(0, visibleMessages.length - visibleCount);
+    if (targetIdx < currentHidden) {
+      pendingJumpDomIdRef.current = domId;
+      isNearBottomRef.current = false;
+      setVisibleCount(visibleMessages.length - targetIdx + 2);
+      return;
+    }
+
+    scrollToDomId(domId);
+  }, [scrollToMessageRequest, visibleMessages, visibleCount, scrollToDomId]);
+
+  useEffect(() => {
+    if (!pendingJumpDomIdRef.current) return;
+    const domId = pendingJumpDomIdRef.current;
+    if (scrollToDomId(domId)) {
+      pendingJumpDomIdRef.current = null;
+    }
+  }, [displayedMessages.length, scrollToDomId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    };
+  }, []);
 
   const loadOlderMessages = useCallback((count: number) => {
     const container = chatScrollRef.current;
@@ -139,10 +191,13 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
       {displayedMessages.map((msg, index) => {
         const absoluteIndex = hiddenCount + index;
         const isLastMessage = index === displayedMessages.length - 1;
+        const messageDomId = getMessageDomId(msg, absoluteIndex);
         return (
           <MemoizedChatMessage
-            key={msg.id || `${msg.role}-${absoluteIndex}`}
+            key={messageDomId}
             msg={msg}
+            messageDomId={messageDomId}
+            isHighlighted={highlightedDomId === messageDomId}
             markdownComponents={markdownComponents}
             theme={theme}
             isResponding={isLastMessage && isResponding}

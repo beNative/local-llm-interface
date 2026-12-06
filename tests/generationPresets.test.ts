@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   SAMPLING_PRESETS,
+  buildThinkingEffortUpdate,
   detectModelCapabilities,
   formatCompactTokenCount,
   getBaselineGenerationConfig,
   getMatchingPresetId,
   getModifiedGenerationFields,
+  resolveEffectiveThinkingEffort,
 } from '../utils/generationPresets';
 import type { Model } from '../types';
 
@@ -67,5 +69,28 @@ describe('generationPresets utilities', () => {
     expect(formatCompactTokenCount(131072)).toBe('128k');
     expect(formatCompactTokenCount(1048576)).toBe('1M');
     expect(formatCompactTokenCount(undefined)).toBeNull();
+  });
+
+  it('resolves thinking effort with backwards compatibility and builds updates', () => {
+    expect(resolveEffectiveThinkingEffort(undefined)).toBe('auto');
+    expect(resolveEffectiveThinkingEffort({ enableThinking: false })).toBe('off');
+    expect(resolveEffectiveThinkingEffort({ thinkingBudget: 0 })).toBe('off');
+    expect(resolveEffectiveThinkingEffort({ thinkingEffort: 'high' })).toBe('high');
+
+    expect(buildThinkingEffortUpdate('off')).toEqual({
+      thinkingEffort: 'off',
+      enableThinking: false,
+      thinkingBudget: 0,
+    });
+    expect(buildThinkingEffortUpdate('medium')).toEqual({
+      thinkingEffort: 'medium',
+      enableThinking: true,
+      thinkingBudget: 4096,
+    });
+    expect(buildThinkingEffortUpdate('auto')).toEqual({
+      thinkingEffort: 'auto',
+      enableThinking: true,
+      thinkingBudget: undefined,
+    });
   });
 });

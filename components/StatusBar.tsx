@@ -11,6 +11,7 @@ import { useSystemStats } from '../hooks/useSystemStats';
 
 interface StatusBarProps {
     isElectron: boolean;
+    systemStats?: SystemStats | null;
     connectionStatus: 'connected' | 'connecting' | 'error';
     statusText: string;
     providers: LLMProviderConfig[];
@@ -40,8 +41,9 @@ const ProviderIcons: Record<string, React.FC<{className?: string}>> = {
 };
 
 
-const StatusBar: React.FC<StatusBarProps> = React.memo(({ isElectron, connectionStatus, statusText, providers, selectedProviderId, activeModel, activeProject, models, onSelectModel, onChangeProvider, version }) => {
-    const stats = useSystemStats(isElectron);
+const StatusBar: React.FC<StatusBarProps> = React.memo(({ isElectron, systemStats, connectionStatus, statusText, providers, selectedProviderId, activeModel, activeProject, models, onSelectModel, onChangeProvider, version }) => {
+    const internalStats = useSystemStats(isElectron && systemStats === undefined);
+    const stats = systemStats !== undefined ? systemStats : internalStats;
     const [isProviderPopoverOpen, setIsProviderPopoverOpen] = useState(false);
     const [isModelPopoverOpen, setIsModelPopoverOpen] = useState(false);
     const providerRef = useRef<HTMLDivElement>(null);

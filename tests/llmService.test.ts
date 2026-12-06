@@ -191,4 +191,54 @@ describe('generation config payload builders', () => {
       responseMimeType: 'application/json',
     });
   });
+
+  it('maps Thinking Effort levels across OpenAI, Ollama, gpt-oss, and Gemini', () => {
+    const openaiProvider: LLMProviderConfig = {
+      id: 'openai',
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      type: 'openai-compatible',
+      engine: 'openai',
+      apiKeyName: 'OPENAI_API_KEY',
+      isCustom: false,
+    };
+    const ollamaProvider: LLMProviderConfig = {
+      id: 'ollama',
+      name: 'Ollama',
+      baseUrl: 'http://localhost:11434/v1',
+      type: 'openai-compatible',
+      engine: 'ollama',
+      isCustom: false,
+    };
+
+    const openaiHigh = buildOpenAIRequestOptions(openaiProvider, { thinkingEffort: 'high' }, true, 'o3-mini');
+    expect(openaiHigh.reasoning_effort).toBe('high');
+    expect(openaiHigh.think).toBeUndefined();
+
+    const openaiMax = buildOpenAIRequestOptions(openaiProvider, { thinkingEffort: 'max' }, true, 'o3');
+    expect(openaiMax.reasoning_effort).toBe('high');
+    expect(openaiMax.thinking_budget).toBe(32768);
+
+    const ollamaOff = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'off' }, true, 'qwen3:32b');
+    expect(ollamaOff.think).toBe(false);
+    expect(ollamaOff.thinking).toBe(false);
+    expect(ollamaOff.reasoning_effort).toBe('none');
+
+    const ollamaQwenMed = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'medium' }, true, 'qwen3:32b');
+    expect(ollamaQwenMed.think).toBe(true);
+    expect(ollamaQwenMed.reasoning_effort).toBe('medium');
+
+    const ollamaGptOssMed = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'medium' }, true, 'gpt-oss:20b');
+    expect(ollamaGptOssMed.think).toBe('medium');
+    expect(ollamaGptOssMed.reasoning_effort).toBe('medium');
+
+    const geminiLow = buildGeminiGenerateConfig({ thinkingEffort: 'low' });
+    expect(geminiLow.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 1024 });
+
+    const geminiCustom = buildGeminiGenerateConfig({ thinkingEffort: 'high', thinkingBudget: 12000 });
+    expect(geminiCustom.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 12000 });
+
+    const geminiOff = buildGeminiGenerateConfig({ thinkingEffort: 'off' });
+    expect(geminiOff.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
 });

@@ -205,10 +205,24 @@ export interface ChatMessageContentPartImage {
 
 export type ChatMessageContentPart = ChatMessageContentPartText | ChatMessageContentPartImage;
 
+export type ThinkingEffort = 'off' | 'auto' | 'low' | 'medium' | 'high' | 'max';
+
+export interface LiveStreamMetrics {
+  startedAt: number;
+  firstTokenAt: number | null;
+  thinkingStartedAt: number | null;
+  thinkingEndedAt: number | null;
+  generatedTokens: number;
+  thinkingTokens: number;
+  tokensPerSec: number;
+  isThinking: boolean;
+}
+
 export interface ChatMessageUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  reasoning_tokens?: number;
 }
 
 export interface ChatMessageMetadata {
@@ -217,6 +231,8 @@ export interface ChatMessageMetadata {
   duration?: number; // seconds
   ttft?: number; // seconds
   thinkingDuration?: number; // seconds spent in reasoning phase
+  thinkingTokens?: number; // tokens spent in reasoning phase
+  thinkingEffort?: ThinkingEffort;
   ragContext?: {
     files: string[];
   };
@@ -273,6 +289,7 @@ export interface GenerationConfig {
   maxContext?: number;
   jsonMode?: boolean;
   enableThinking?: boolean;
+  thinkingEffort?: ThinkingEffort;
   thinkingBudget?: number;
 }
 

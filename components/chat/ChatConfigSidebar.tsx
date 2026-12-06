@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChatSession, GenerationConfig, LLMProviderConfig, Model, SystemPrompt } from '../../types';
+import type { ChatSession, GenerationConfig, LiveStreamMetrics, LLMProviderConfig, Model, SystemPrompt, SystemStats } from '../../types';
 import { DEFAULT_SYSTEM_PROMPT } from '../../constants';
 import { useClickOutside } from '../../hooks/useClickOutside';
 import { resolveProviderEngine } from '../../utils/providerEngine';
+import { estimateVramContextFit, type ContextBreakdown } from '../../utils/contextAnalytics';
 import {
   SAMPLING_PRESETS,
+  THINKING_BUDGET_PRESETS,
+  THINKING_EFFORT_OPTIONS,
+  buildThinkingEffortUpdate,
   detectModelCapabilities,
   formatCompactTokenCount,
   getBaselineGenerationConfig,
   getMatchingPresetId,
   getModifiedGenerationFields,
+  getThinkingEffortOption,
+  resolveEffectiveThinkingEffort,
 } from '../../utils/generationPresets';
 import ProviderIcon from '../ProviderIcon';
 import CheckIcon from '../icons/CheckIcon';
@@ -17,6 +23,7 @@ import ChevronDownIcon from '../icons/ChevronDownIcon';
 import IdentityIcon from '../icons/IdentityIcon';
 import XIcon from '../icons/XIcon';
 import Icon from '../Icon';
+import { ContextInspectorContent } from './ContextInspectorContent';
 
 const PANE_MIN_WIDTH = 280;
 const PANE_MAX_WIDTH = 520;
@@ -34,11 +41,21 @@ export interface ChatConfigSidebarProps {
   currentModel: Model | undefined;
   systemPrompts: SystemPrompt[];
   savedModelDefaultConfig?: GenerationConfig;
+  contextBreakdown?: ContextBreakdown;
+  systemStats?: SystemStats | null;
+  isResponding?: boolean;
+  liveStreamMetrics?: LiveStreamMetrics | null;
+  isCompacting?: boolean;
+  requestedTab?: { tab: 'params' | 'context'; nonce: number } | null;
   onSetSessionSystemPrompt: (systemPromptId: string | null) => void;
   onSetSessionSystemPromptContent?: (content: string) => void;
   onCreateSystemPrompt?: (title: string, content: string) => void;
   onSetSessionGenerationConfig: (generationConfig: GenerationConfig) => void;
   onSaveModelDefaultConfig?: (modelId: string, generationConfig: GenerationConfig) => void;
+  onScrollToMessage?: (targetDomId: string) => void;
+  onPruneToolOutputs?: () => void;
+  onCompactChat?: () => void;
+  onStartFreshWithSummary?: () => void;
 }
 
 const parseNumericParam = (value: string | number): number | undefined => {
@@ -134,12 +151,23 @@ export const ChatConfigSidebar: React.FC<ChatConfigSidebarProps> = ({
   currentModel,
   systemPrompts,
   savedModelDefaultConfig,
+  contextBreakdown,
+  systemStats,
+  isResponding = false,
+  liveStreamMetrics,
+  isCompacting = false,
+  requestedTab,
   onSetSessionSystemPrompt,
   onSetSessionSystemPromptContent,
   onCreateSystemPrompt,
   onSetSessionGenerationConfig,
   onSaveModelDefaultConfig,
+  onScrollToMessage,
+  onPruneToolOutputs,
+  onCompactChat,
+  onStartFreshWithSummary,
 }) => {
+  const [activeTab, setActiveTab] = useState<'params' | 'context'>('params');
   const [paneWidth, setPaneWidth] = useState<number>(() => {
     try {
       const stored = localStorage.getItem(PANE_WIDTH_STORAGE_KEY);
@@ -324,7 +352,31 @@ export const ChatConfigSidebar: React.FC<ChatConfigSidebarProps> = ({
     modifiedFields.has('jsonMode') ||
     modifiedFields.has('keepAlive');
   const reasoningModified =
-    modifiedFields.has('enableThinking') || modifiedFields.has('thinkingBudget');
+    modifiedFields.has('enableThinking') ||
+    modifiedFields.has('thinkingEffort') ||
+    modifiedFields.has('thinkingBudget');
+
+  const effectiveThinkingEffort = resolveEffectiveThinkingEffort(session.generationConfig);
+  const activeEffortOption = getThinkingEffortOption(effectiveThinkingEffort);
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
+
+  const effectiveContextWindow =
+    session.generationConfig?.maxContext || currentModel?.details?.context_length || 0;
+  const vramEstimate = useMemo(
+    () =>
+      estimateVramContextFit({
+        maxContext: effectiveContextWindow,
+        currentModel,
+        systemStats,
+        provider,
+      }),
+    [effectiveContextWindow, currentModel, systemStats, provider],
+  );
 
   const nativeCtxLabel = formatCompactTokenCount(currentModel?.details?.context_length);
 
@@ -352,45 +404,103 @@ export const ChatConfigSidebar: React.FC<ChatConfigSidebarProps> = ({
         className="h-full bg-[--bg-sidebar]/90 backdrop-blur-md flex flex-col overflow-hidden flex-shrink-0"
       >
         {/* Sticky Top Header */}
-        <header className="flex items-center justify-between px-4 py-3 border-b border-[--border-primary] bg-[--bg-sidebar] flex-shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[--text-primary] truncate">
-              Configuration
-            </h2>
-            {modifiedFields.size > 0 && (
-              <span
-                className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                title={`${modifiedFields.size} parameter(s) differ from model defaults`}
-              >
-                {modifiedFields.size} modified
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {modifiedFields.size > 0 && (
+        <header className="border-b border-[--border-primary] bg-[--bg-sidebar] flex-shrink-0">
+          <div className="flex items-center justify-between px-4 py-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[--text-primary] truncate">
+                Configuration
+              </h2>
+              {modifiedFields.size > 0 && activeTab === 'params' && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                  title={`${modifiedFields.size} parameter(s) differ from model defaults`}
+                >
+                  {modifiedFields.size} modified
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {modifiedFields.size > 0 && activeTab === 'params' && (
+                <button
+                  type="button"
+                  onClick={handleResetAll}
+                  className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md text-[--accent-chat] hover:bg-[--bg-hover] transition-colors"
+                  title="Reset all parameters to defaults"
+                >
+                  Reset
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleResetAll}
-                className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md text-[--accent-chat] hover:bg-[--bg-hover] transition-colors"
-                title="Reset all parameters to defaults"
+                onClick={onClose}
+                className="p-1 rounded-md text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover] transition-colors"
+                title="Close Configuration Sidebar"
+                aria-label="Close Configuration Sidebar"
               >
-                Reset
+                <XIcon className="w-4 h-4" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 rounded-md text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover] transition-colors"
-              title="Close Configuration Sidebar"
-              aria-label="Close Configuration Sidebar"
-            >
-              <XIcon className="w-4 h-4" />
-            </button>
+            </div>
           </div>
+
+          {contextBreakdown && (
+            <div className="px-4 pb-2.5">
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[--bg-tertiary]/80 border border-[--border-primary]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('params')}
+                  className={`py-1 px-2 rounded-md text-[11px] font-semibold transition-all ${
+                    activeTab === 'params'
+                      ? 'bg-[--bg-secondary] text-[--text-primary] shadow-sm border border-[--border-primary]/60'
+                      : 'text-[--text-muted] hover:text-[--text-primary]'
+                  }`}
+                >
+                  Model &amp; Params
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('context')}
+                  className={`py-1 px-2 rounded-md text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                    activeTab === 'context'
+                      ? 'bg-[--bg-secondary] text-[--text-primary] shadow-sm border border-[--border-primary]/60'
+                      : 'text-[--text-muted] hover:text-[--text-primary]'
+                  }`}
+                >
+                  <span>Context</span>
+                  <span
+                    className={`px-1 py-0.2 rounded text-[9px] font-mono font-bold ${
+                      contextBreakdown.usedPercent >= 90
+                        ? 'bg-red-500/20 text-red-400'
+                        : contextBreakdown.usedPercent >= 70
+                          ? 'bg-amber-500/20 text-amber-400'
+                          : 'bg-[--accent-chat]/15 text-[--accent-chat]'
+                    }`}
+                  >
+                    {contextBreakdown.usedPercent}%
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
-        {/* Scrollable Accordion Body */}
+        {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto custom-scrollbar">
+          {activeTab === 'context' && contextBreakdown ? (
+            <div className="p-4">
+              <ContextInspectorContent
+                breakdown={contextBreakdown}
+                mode="sidebar"
+                isResponding={isResponding}
+                liveStreamMetrics={liveStreamMetrics}
+                isCompacting={isCompacting}
+                onScrollToMessage={onScrollToMessage}
+                onPruneToolOutputs={onPruneToolOutputs}
+                onCompactChat={onCompactChat}
+                onStartFreshWithSummary={onStartFreshWithSummary}
+              />
+            </div>
+          ) : (
+            <>
           {/* Model Capability Card */}
           <div className="px-4 py-3 border-b border-[--border-primary]/60 bg-[--bg-secondary]/40 space-y-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -913,6 +1023,19 @@ export const ChatConfigSidebar: React.FC<ChatConfigSidebarProps> = ({
               <p className="text-[10px] text-[--text-muted]">
                 Total memory window (`num_ctx` for Ollama). Decoupled from per-reply output cap.
               </p>
+              {vramEstimate && (
+                <div
+                  className={`p-2 rounded-lg border text-[10px] leading-relaxed ${
+                    vramEstimate.status === 'exceeds'
+                      ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                      : vramEstimate.status === 'tight'
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        : 'bg-[--bg-tertiary]/50 border-[--border-primary]/60 text-[--text-muted]'
+                  }`}
+                >
+                  {vramEstimate.message}
+                </div>
+              )}
             </div>
 
             {/* Max Output Tokens */}
@@ -1038,33 +1161,127 @@ export const ChatConfigSidebar: React.FC<ChatConfigSidebarProps> = ({
             isOpen={openSections.reasoning}
             onToggle={() => toggleSection('reasoning')}
             isModified={reasoningModified}
+            badge={activeEffortOption.shortLabel}
           >
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-xs text-[--text-secondary] font-medium block">Model Reasoning / Thinking</span>
-                <span className="text-[10px] text-[--text-muted] block">Enable internal thinking for reasoning models</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={session.generationConfig?.enableThinking !== false}
-                aria-label="Toggle Model Thinking"
-                onClick={() => {
-                  const currentEnable = session.generationConfig?.enableThinking !== false;
-                  updateConfig({ enableThinking: !currentEnable });
-                }}
-                className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${session.generationConfig?.enableThinking !== false ? 'bg-[--accent-chat]' : 'bg-[--bg-tertiary]'}`}
+            <div className="space-y-2">
+              <FieldHeader
+                label="Thinking Effort"
+                valueLabel={activeEffortOption.label}
+                isModified={modifiedFields.has('thinkingEffort') || modifiedFields.has('enableThinking')}
+                onReset={() =>
+                  updateConfig({
+                    thinkingEffort: baselineConfig.thinkingEffort,
+                    enableThinking: baselineConfig.enableThinking,
+                    thinkingBudget: baselineConfig.thinkingBudget,
+                  })
+                }
+              />
+              <div
+                role="radiogroup"
+                aria-label="Thinking Effort"
+                className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[--bg-tertiary]/80 border border-[--border-primary]"
               >
-                <span
-                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-in-out ${session.generationConfig?.enableThinking !== false ? 'translate-x-4' : 'translate-x-0'}`}
-                />
-              </button>
+                {THINKING_EFFORT_OPTIONS.map(option => {
+                  const isActive = effectiveThinkingEffort === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      title={option.description}
+                      onClick={() => updateConfig(buildThinkingEffortUpdate(option.id))}
+                      className={`py-1 px-1 text-[10px] font-bold rounded-md transition-all ${
+                        isActive
+                          ? option.id === 'off'
+                            ? 'bg-[--bg-secondary] text-[--text-primary] shadow-sm border border-[--border-secondary]'
+                            : 'bg-indigo-500 text-white shadow-sm'
+                          : 'text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover]/60'
+                      }`}
+                    >
+                      {option.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-[--text-muted] leading-relaxed">
+                {activeEffortOption.description}
+              </p>
             </div>
+
+            {effectiveThinkingEffort !== 'off' && (
+              <div className="space-y-2 pt-2 border-t border-[--border-primary]/40">
+                <FieldHeader
+                  label="Thinking Token Budget"
+                  valueLabel={
+                    session.generationConfig?.thinkingBudget && session.generationConfig.thinkingBudget > 0
+                      ? `${session.generationConfig.thinkingBudget.toLocaleString()} tok`
+                      : 'Auto'
+                  }
+                  isModified={modifiedFields.has('thinkingBudget')}
+                  onReset={() => resetField('thinkingBudget')}
+                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min="256"
+                    max="65536"
+                    step="512"
+                    value={
+                      session.generationConfig?.thinkingBudget && session.generationConfig.thinkingBudget > 0
+                        ? session.generationConfig.thinkingBudget
+                        : ''
+                    }
+                    onChange={e => {
+                      const val = parseNumericParam(e.target.value);
+                      updateConfig({ thinkingBudget: val && val > 0 ? Math.round(val) : undefined });
+                    }}
+                    placeholder="Auto (dynamic)"
+                    className="w-full bg-[--bg-tertiary] text-[--text-primary] text-xs font-mono px-2.5 py-1.5 rounded-lg border border-[--border-primary] focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateConfig({ thinkingBudget: undefined })}
+                    className="px-2 py-1.5 text-[10px] font-bold bg-[--bg-tertiary] hover:bg-[--bg-hover] text-[--text-secondary] rounded-lg border border-[--border-primary] transition-colors whitespace-nowrap"
+                    title="Let provider choose thinking budget dynamically"
+                  >
+                    Auto
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {THINKING_BUDGET_PRESETS.map(preset => {
+                    const isCurrent = session.generationConfig?.thinkingBudget === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => updateConfig({ thinkingBudget: preset })}
+                        className={`px-2 py-0.5 text-[10px] font-mono rounded-md border transition-colors ${
+                          isCurrent
+                            ? 'bg-indigo-500 text-white border-indigo-500'
+                            : 'bg-[--bg-tertiary]/70 text-[--text-muted] border-[--border-primary] hover:text-[--text-primary] hover:bg-[--bg-hover]'
+                        }`}
+                      >
+                        {formatCompactTokenCount(preset)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {effectiveThinkingEffort !== 'off' && !capabilities.hasReasoning && (
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-300 leading-relaxed">
+                This model is not recognized as a native reasoning model. Providers that do not support thinking controls will ignore effort parameters.
+              </div>
+            )}
           </AccordionSection>
+            </>
+          )}
         </div>
 
         {/* Sticky Bottom Footer */}
-        {onSaveModelDefaultConfig && (
+        {onSaveModelDefaultConfig && activeTab === 'params' && (
           <footer className="p-3 border-t border-[--border-primary] bg-[--bg-sidebar] flex-shrink-0">
             <button
               type="button"

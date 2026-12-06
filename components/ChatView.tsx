@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { Components } from 'react-markdown';
-import type { ChatMessageContentPart, ChatSession, CodeProject, GenerationConfig, LLMProviderConfig, Model, PredefinedPrompt, SystemPrompt, Theme } from '../types';
+import type { ChatMessageContentPart, ChatSession, CodeProject, GenerationConfig, LiveStreamMetrics, LLMProviderConfig, Model, PredefinedPrompt, SystemPrompt, SystemStats, Theme } from '../types';
 import SendIcon from './icons/SendIcon';
 import CodeIcon from './icons/CodeIcon';
 import ChevronDownIcon from './icons/ChevronDownIcon';
@@ -14,10 +14,19 @@ import ProviderIcon from './ProviderIcon';
 import { useTooltipTrigger } from '../hooks/useTooltipTrigger';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { countTokens } from '../services/tokenizerService';
+import { analyzeSessionContext } from '../utils/contextAnalytics';
+import {
+  THINKING_EFFORT_OPTIONS,
+  buildThinkingEffortUpdate,
+  formatCompactTokenCount,
+  getThinkingEffortOption,
+  resolveEffectiveThinkingEffort,
+} from '../utils/generationPresets';
 import Icon from './Icon';
 import { CodeBlock } from './chat/CodeBlock';
 import { ChatTranscript } from './chat/ChatTranscript';
 import { ChatConfigSidebar } from './chat/ChatConfigSidebar';
+import { ContextInspectorContent } from './chat/ContextInspectorContent';
 
 const PredefinedPromptButton: React.FC<{ prompt: PredefinedPrompt; onSelect: (content: string) => void }> = ({ prompt, onSelect }) => {
   const tooltipProps = useTooltipTrigger(prompt.content);
@@ -59,6 +68,12 @@ interface ChatViewProps {
   onRunCodeSnippet: (language: string, code: string) => void;
   onRegisterInputFocusHandler?: (handler: (() => void) | null) => void;
   onSaveModelDefaultConfig?: (modelId: string, generationConfig: GenerationConfig) => void;
+  systemStats?: SystemStats | null;
+  liveStreamMetrics?: LiveStreamMetrics | null;
+  isCompacting?: boolean;
+  onPruneToolOutputs?: () => void;
+  onCompactChat?: () => void;
+  onStartFreshWithSummary?: () => void;
 }
 
 export default function ChatView({
@@ -87,6 +102,12 @@ export default function ChatView({
   onRunCodeSnippet,
   onRegisterInputFocusHandler,
   onSaveModelDefaultConfig,
+  systemStats,
+  liveStreamMetrics,
+  isCompacting,
+  onPruneToolOutputs,
+  onCompactChat,
+  onStartFreshWithSummary,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -101,6 +122,10 @@ export default function ChatView({
     }
   });
   const [isPromptsOpen, setIsPromptsOpen] = useState(false);
+  const [isThinkingPickerOpen, setIsThinkingPickerOpen] = useState(false);
+  const [isContextPopoverOpen, setIsContextPopoverOpen] = useState(false);
+  const [requestedSidebarTab, setRequestedSidebarTab] = useState<{ tab: 'params' | 'context'; nonce: number } | null>(null);
+  const [scrollToMessageRequest, setScrollToMessageRequest] = useState<{ domId: string; nonce: number } | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [preciseInputTokens, setPreciseInputTokens] = useState<number>(0);
   const [isTokenCountVerified, setIsTokenCountVerified] = useState<boolean>(false);
@@ -111,6 +136,10 @@ export default function ChatView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const promptsPopoverRef = useRef<HTMLDivElement>(null);
   const promptsButtonRef = useRef<HTMLButtonElement>(null);
+  const thinkingPickerRef = useRef<HTMLDivElement>(null);
+  const thinkingButtonRef = useRef<HTMLButtonElement>(null);
+  const contextPopoverRef = useRef<HTMLDivElement>(null);
+  const contextButtonRef = useRef<HTMLButtonElement>(null);
 
   const { messages, name: sessionName, projectId, agentToolsEnabled } = session;
 
@@ -129,39 +158,45 @@ export default function ChatView({
     return id.includes('gemini') || id.includes('gpt-') || id.includes('claude') || id.includes('llama-3') || id.includes('mistral') || id.includes('qwen');
   }, [currentModel]);
 
-  const historyUsedTokens = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const usage = messages[i]?.metadata?.usage;
-      if (usage) {
-        return usage.total_tokens || 0;
-      }
-    }
-    return 0;
-  }, [messages]);
+  const contextBreakdown = useMemo(
+    () =>
+      analyzeSessionContext({
+        session,
+        currentModel,
+        provider,
+        systemPrompts,
+        draftInput: input,
+        preciseInputTokens,
+        hasAttachedImage: Boolean(attachedImage),
+        hasProjectTools: Boolean(projectId && agentToolsEnabled),
+      }),
+    [session, currentModel, provider, systemPrompts, input, preciseInputTokens, attachedImage, projectId, agentToolsEnabled],
+  );
 
-  const contextStats = useMemo(() => {
-    const inputUsed = preciseInputTokens > 0 ? preciseInputTokens : Math.ceil(input.length / 3.5);
-    const used = historyUsedTokens + inputUsed;
-
-    const getFallbackContextLength = () => {
-      const modelId = currentModel?.id.toLowerCase() || '';
-      if (modelId.includes('gemini-1.5-flash')) return 1048576;
-      if (modelId.includes('gemini-1.5-pro')) return 2097152;
-      if (modelId.includes('gemini')) return 1048576;
-      if (modelId.includes('gpt-4o') || modelId.includes('gpt-4-turbo')) return 128000;
-      if (modelId.includes('claude-3')) return 200000;
-      return 131072;
-    };
-
-    const max = session.generationConfig?.maxContext || session.generationConfig?.maxTokens || currentModel?.details?.context_length || getFallbackContextLength();
-    const percent = Math.min(100, Math.round((used / max) * 100));
-    return { used, max, percent, verified: isTokenCountVerified };
-  }, [historyUsedTokens, currentModel, input, preciseInputTokens, isTokenCountVerified, session.generationConfig]);
+  const contextStats = {
+    used: contextBreakdown.usedTokens,
+    max: contextBreakdown.maxContext,
+    percent: contextBreakdown.usedPercent,
+    verified: isTokenCountVerified,
+  };
 
   const currentProject = useMemo(() => projects.find(p => p.id === projectId), [projects, projectId]);
-  const isThinkingEnabled = session.generationConfig?.enableThinking !== false;
+  const effectiveThinkingEffort = resolveEffectiveThinkingEffort(session.generationConfig);
+  const activeEffortOption = getThinkingEffortOption(effectiveThinkingEffort);
+  const isThinkingEnabled = effectiveThinkingEffort !== 'off';
 
-  const contextTooltip = useTooltipTrigger(`Context Usage: ${contextStats.used.toLocaleString()} / ${contextStats.max.toLocaleString()} tokens (${contextStats.percent}%)`);
+  const handleScrollToMessage = useCallback((domId: string) => {
+    setScrollToMessageRequest({ domId, nonce: Date.now() });
+    setIsContextPopoverOpen(false);
+  }, []);
+
+  const handleOpenContextSidebar = useCallback(() => {
+    setIsContextPopoverOpen(false);
+    setIsParamsOpen(true);
+    setRequestedSidebarTab({ tab: 'context', nonce: Date.now() });
+  }, []);
+
+  const contextTooltip = useTooltipTrigger(`Context Usage: ${contextStats.used.toLocaleString()} / ${contextStats.max.toLocaleString()} tokens (${contextStats.percent}%) — Click to inspect`);
   const visionTooltip = useTooltipTrigger('This model supports image analysis (Vision)');
   const toolsTooltip = useTooltipTrigger('This model supports native tool use (Function Calling)');
   const titleTooltip = useTooltipTrigger('Click to rename');
@@ -174,9 +209,7 @@ export default function ChatView({
   const stopGenTooltip = useTooltipTrigger('Stop generating');
   const sendMsgTooltip = useTooltipTrigger('Send message');
   const thinkingTooltip = useTooltipTrigger(
-    isThinkingEnabled
-      ? 'Model Reasoning / Thinking: ON (Click to disable thinking)'
-      : 'Model Reasoning / Thinking: OFF (Click to enable thinking)'
+    `Thinking Effort: ${activeEffortOption.label} — ${activeEffortOption.description} (Click to change)`
   );
 
   useEffect(() => {
@@ -206,6 +239,9 @@ export default function ChatView({
     setIsEditingTitle(false);
     setIsModelSelectorOpen(false);
     setIsPromptsOpen(false);
+    setIsThinkingPickerOpen(false);
+    setIsContextPopoverOpen(false);
+    setScrollToMessageRequest(null);
   }, [session.id]);
 
   useEffect(() => {
@@ -217,6 +253,8 @@ export default function ChatView({
 
   useClickOutside(modelSelectorRef, () => setIsModelSelectorOpen(false), isModelSelectorOpen);
   useClickOutside([promptsPopoverRef, promptsButtonRef], () => setIsPromptsOpen(false), isPromptsOpen);
+  useClickOutside([thinkingPickerRef, thinkingButtonRef], () => setIsThinkingPickerOpen(false), isThinkingPickerOpen);
+  useClickOutside([contextPopoverRef, contextButtonRef], () => setIsContextPopoverOpen(false), isContextPopoverOpen);
 
   useEffect(() => {
     if (predefinedInput) {
@@ -461,6 +499,7 @@ export default function ChatView({
           retrievalStatus={retrievalStatus}
           markdownComponents={markdownComponents}
           onRunCodeSnippet={onRunCodeSnippet}
+          scrollToMessageRequest={scrollToMessageRequest}
         />
 
         <div className="p-4 bg-[--bg-primary]">
@@ -568,48 +607,175 @@ export default function ChatView({
                     )}
                   </div>
 
-                  <button
-                    {...thinkingTooltip}
-                    onClick={() => {
-                      onSetSessionGenerationConfig({
-                        ...session.generationConfig,
-                        enableThinking: !isThinkingEnabled,
-                      });
-                    }}
-                    className={`p-1.5 px-2.5 rounded-lg transition-all flex items-center gap-1.5 ml-1 ${
-                      isThinkingEnabled
-                        ? 'bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 shadow-sm'
-                        : 'text-[--text-muted] opacity-60 hover:bg-[--bg-hover] hover:text-[--text-primary]'
-                    }`}
-                  >
-                    <BrainCircuitIcon className={`w-4 h-4 ${isThinkingEnabled ? 'text-indigo-400' : ''}`} />
-                    <span className="text-[10px] font-bold uppercase tracking-wider hidden sm:inline">
-                      {isThinkingEnabled ? 'Think ON' : 'Think OFF'}
-                    </span>
-                  </button>
+                  <div className="relative ml-1">
+                    <button
+                      ref={thinkingButtonRef}
+                      type="button"
+                      {...thinkingTooltip}
+                      onClick={() => setIsThinkingPickerOpen(prev => !prev)}
+                      className={`p-1.5 px-2.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                        isThinkingEnabled
+                          ? effectiveThinkingEffort === 'high' || effectiveThinkingEffort === 'max'
+                            ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/45 shadow-sm'
+                            : 'bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 shadow-sm'
+                          : 'text-[--text-muted] opacity-65 hover:bg-[--bg-hover] hover:text-[--text-primary]'
+                      }`}
+                    >
+                      <BrainCircuitIcon className={`w-4 h-4 ${isThinkingEnabled ? 'text-indigo-400' : ''}`} />
+                      <span className="text-[10px] font-bold uppercase tracking-wider hidden sm:inline">
+                        Think: {activeEffortOption.shortLabel}
+                      </span>
+                      <ChevronDownIcon className={`w-3 h-3 opacity-70 transition-transform ${isThinkingPickerOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {isThinkingPickerOpen && (
+                      <div
+                        ref={thinkingPickerRef}
+                        className="absolute bottom-full left-0 mb-2 w-64 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-bottom-2"
+                      >
+                        <div className="px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-[--text-muted] bg-[--bg-sidebar] border-b border-[--border-primary] flex items-center justify-between">
+                          <span>Thinking Effort</span>
+                          <span className="font-mono text-indigo-400">{activeEffortOption.label}</span>
+                        </div>
+                        <div className="p-1.5 space-y-0.5">
+                          {THINKING_EFFORT_OPTIONS.map(option => {
+                            const isSelected = effectiveThinkingEffort === option.id;
+                            return (
+                              <button
+                                key={option.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextConfig: GenerationConfig = {
+                                    ...session.generationConfig,
+                                    ...buildThinkingEffortUpdate(option.id),
+                                  };
+                                  if (option.id === 'auto') {
+                                    delete nextConfig.thinkingBudget;
+                                  }
+                                  onSetSessionGenerationConfig(nextConfig);
+                                  setIsThinkingPickerOpen(false);
+                                }}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                                  isSelected
+                                    ? 'bg-indigo-500/15 text-[--text-primary] border border-indigo-500/35'
+                                    : 'text-[--text-secondary] hover:bg-[--bg-hover] border border-transparent'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold flex items-center gap-1.5">
+                                    <span>{option.label}</span>
+                                    {option.defaultBudget !== undefined && option.defaultBudget > 0 && (
+                                      <span className="text-[9px] font-mono text-[--text-muted]">
+                                        ~{formatCompactTokenCount(option.defaultBudget)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-[--text-muted] leading-snug">
+                                    {option.description}
+                                  </div>
+                                </div>
+                                {isSelected && (
+                                  <span className="w-2 h-2 rounded-full bg-indigo-400 mt-1.5 flex-shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-4">
-                  <div {...contextTooltip} className="flex items-center gap-2 pr-2 cursor-help group">
-                    <div className="relative w-5 h-5">
-                      <svg className="w-full h-full transform -rotate-90">
-                        <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="2" fill="transparent" className="text-[--border-primary]" />
-                        <circle
-                          cx="10" cy="10" r="8"
-                          stroke="currentColor" strokeWidth="2" fill="transparent"
-                          strokeDasharray={50.26}
-                          strokeDashoffset={50.26 - (50.26 * contextStats.percent) / 100}
-                          className={`${contextStats.percent > 90 ? 'text-red-500' : contextStats.percent > 70 ? 'text-yellow-500' : 'text-blue-500'} transition-all duration-500`}
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      {contextStats.verified && (
-                        <div className="absolute -top-1 -right-1 bg-[--bg-primary] rounded-full p-0.5 shadow-sm">
-                          <Icon name="check" className="w-2 h-2 text-green-500" />
-                        </div>
+                <div className="flex items-center gap-3">
+                  {isResponding && liveStreamMetrics && (
+                    <div
+                      className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-[10px] font-mono text-[--text-secondary]"
+                      title="Live streaming generation metrics"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                      {liveStreamMetrics.isThinking && (
+                        <span className="text-indigo-400 font-semibold">Thinking</span>
+                      )}
+                      <span>~{liveStreamMetrics.generatedTokens} tok</span>
+                      {liveStreamMetrics.tokensPerSec > 0 && (
+                        <span className="text-yellow-400 font-bold">
+                          {liveStreamMetrics.tokensPerSec.toFixed(1)} t/s
+                        </span>
                       )}
                     </div>
-                    <span className="text-[10px] font-mono text-[--text-muted] tabular-nums font-bold group-hover:text-[--text-primary] transition-colors">{contextStats.percent}%</span>
+                  )}
+
+                  <div className="relative">
+                    <button
+                      ref={contextButtonRef}
+                      type="button"
+                      {...contextTooltip}
+                      onClick={() => setIsContextPopoverOpen(prev => !prev)}
+                      aria-expanded={isContextPopoverOpen}
+                      aria-label="Inspect context window and token usage"
+                      className={`flex items-center gap-2 px-2 py-1 rounded-lg transition-colors group ${
+                        isContextPopoverOpen
+                          ? 'bg-[--bg-hover] text-[--text-primary]'
+                          : 'hover:bg-[--bg-hover]/70'
+                      }`}
+                    >
+                      <div className="relative w-5 h-5">
+                        <svg className="w-full h-full transform -rotate-90">
+                          <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="2" fill="transparent" className="text-[--border-primary]" />
+                          <circle
+                            cx="10" cy="10" r="8"
+                            stroke="currentColor" strokeWidth="2" fill="transparent"
+                            strokeDasharray={50.26}
+                            strokeDashoffset={50.26 - (50.26 * contextStats.percent) / 100}
+                            className={`${contextStats.percent >= 90 ? 'text-red-500' : contextStats.percent >= 70 ? 'text-yellow-500' : 'text-blue-500'} transition-all duration-500`}
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        {contextStats.verified && (
+                          <div className="absolute -top-1 -right-1 bg-[--bg-primary] rounded-full p-0.5 shadow-sm">
+                            <Icon name="check" className="w-2 h-2 text-green-500" />
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono text-[--text-muted] tabular-nums font-bold group-hover:text-[--text-primary] transition-colors">
+                        {contextStats.percent}%
+                      </span>
+                    </button>
+
+                    {isContextPopoverOpen && (
+                      <div
+                        ref={contextPopoverRef}
+                        className="absolute bottom-full right-0 mb-2 w-80 sm:w-96 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-bottom-2"
+                      >
+                        <div className="px-3.5 py-2.5 bg-[--bg-sidebar] border-b border-[--border-primary] flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[--text-primary]">
+                            Context &amp; Token Inspector
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIsContextPopoverOpen(false)}
+                            className="p-0.5 rounded text-[--text-muted] hover:text-[--text-primary]"
+                            aria-label="Close context inspector"
+                          >
+                            <XIcon className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="p-3.5 max-h-[70vh] overflow-y-auto custom-scrollbar">
+                          <ContextInspectorContent
+                            breakdown={contextBreakdown}
+                            mode="popover"
+                            isResponding={isResponding}
+                            liveStreamMetrics={liveStreamMetrics}
+                            isCompacting={isCompacting}
+                            onScrollToMessage={handleScrollToMessage}
+                            onPruneToolOutputs={onPruneToolOutputs}
+                            onCompactChat={onCompactChat}
+                            onStartFreshWithSummary={onStartFreshWithSummary}
+                            onOpenFullSidebar={handleOpenContextSidebar}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {projectId && (
@@ -666,11 +832,21 @@ export default function ChatView({
         currentModel={currentModel}
         systemPrompts={systemPrompts}
         savedModelDefaultConfig={savedModelDefaultConfig}
+        contextBreakdown={contextBreakdown}
+        systemStats={systemStats}
+        isResponding={isResponding}
+        liveStreamMetrics={liveStreamMetrics}
+        isCompacting={isCompacting}
+        requestedTab={requestedSidebarTab}
         onSetSessionSystemPrompt={onSetSessionSystemPrompt}
         onSetSessionSystemPromptContent={onSetSessionSystemPromptContent}
         onCreateSystemPrompt={onCreateSystemPrompt}
         onSetSessionGenerationConfig={onSetSessionGenerationConfig}
         onSaveModelDefaultConfig={onSaveModelDefaultConfig}
+        onScrollToMessage={handleScrollToMessage}
+        onPruneToolOutputs={onPruneToolOutputs}
+        onCompactChat={onCompactChat}
+        onStartFreshWithSummary={onStartFreshWithSummary}
       />
     </div>
   );

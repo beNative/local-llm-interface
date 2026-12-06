@@ -4,6 +4,8 @@ import { GoogleGenAI, GenerateContentResponse, type GenerateContentConfig } from
 import type { Model, ChatMessage, ChatMessageMetadata, ChatMessageUsage, GenerationConfig, ModelDetails, Config, LLMProviderConfig, ChatMessageContentPart, Tool, ToolCall, ToolResponseMessage } from '../types';
 import { logger } from './logger';
 import { resolveProviderEngine } from '../utils/providerEngine';
+import { getThinkingEffortDefaultBudget, isThinkingDisabled, resolveEffectiveThinkingEffort } from '../utils/generationPresets';
+import { parseThoughtAndContent } from '../utils/thoughtParser';
 
 /**
  * Extracts all text content from a ChatMessage, handling both plain
@@ -113,10 +115,14 @@ const CURATED_GEMINI_MODELS: Model[] = [
 export const buildOpenAIRequestOptions = (
     provider: LLMProviderConfig,
     generationConfig?: GenerationConfig,
-    includeThinkingControls = false
+    includeThinkingControls = false,
+    modelId?: string
 ): Record<string, any> => {
     const options: Record<string, any> = {};
     if (!generationConfig) return options;
+
+    const isOllama = resolveProviderEngine(provider) === 'ollama';
+    const isGptOss = Boolean(modelId && modelId.toLowerCase().includes('gpt-oss'));
 
     if (generationConfig.temperature !== undefined) options.temperature = generationConfig.temperature;
     if (generationConfig.topK !== undefined) options.top_k = generationConfig.topK;
@@ -142,15 +148,36 @@ export const buildOpenAIRequestOptions = (
     }
 
     if (includeThinkingControls) {
-        if (generationConfig.enableThinking === false || generationConfig.thinkingBudget === 0) {
+        const effort = resolveEffectiveThinkingEffort(generationConfig);
+        if (effort === 'off') {
             options.thinking = false;
             options.reasoning_effort = 'none';
+            if (isOllama) {
+                options.think = false;
+            }
+        } else if (effort === 'low' || effort === 'medium' || effort === 'high') {
+            options.reasoning_effort = effort;
+            if (isOllama) {
+                options.think = isGptOss ? effort : true;
+            }
+            if (generationConfig.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
+                options.thinking_budget = generationConfig.thinkingBudget;
+            }
+        } else if (effort === 'max') {
+            options.reasoning_effort = 'high';
+            if (isOllama) {
+                options.think = isGptOss ? 'high' : true;
+            }
+            options.thinking_budget =
+                generationConfig.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0
+                    ? generationConfig.thinkingBudget
+                    : 32768;
         } else if (generationConfig.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
             options.thinking_budget = generationConfig.thinkingBudget;
         }
     }
 
-    if (resolveProviderEngine(provider) === 'ollama') {
+    if (isOllama) {
         const ollamaOptions: Record<string, any> = {};
         if (generationConfig.maxContext !== undefined && generationConfig.maxContext > 0) {
             ollamaOptions.num_ctx = generationConfig.maxContext;
@@ -207,14 +234,24 @@ export const buildGeminiGenerateConfig = (
         config.responseMimeType = 'application/json';
     }
 
-    if (generationConfig?.enableThinking === false || generationConfig?.thinkingBudget === 0) {
+    const effort = resolveEffectiveThinkingEffort(generationConfig);
+    if (effort === 'off') {
         config.thinkingConfig = { thinkingBudget: 0 };
+    } else if (effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max') {
+        const customBudget =
+            generationConfig?.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0
+                ? generationConfig.thinkingBudget
+                : getThinkingEffortDefaultBudget(effort);
+        config.thinkingConfig = {
+            includeThoughts: true,
+            ...(customBudget !== undefined ? { thinkingBudget: customBudget } : {}),
+        };
     } else if (generationConfig?.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
         config.thinkingConfig = {
             thinkingBudget: generationConfig.thinkingBudget,
             includeThoughts: true,
         };
-    } else if (generationConfig?.enableThinking === true) {
+    } else if (generationConfig?.enableThinking === true || generationConfig?.thinkingEffort === 'auto') {
         config.thinkingConfig = { includeThoughts: true };
     }
 
@@ -763,6 +800,9 @@ const streamChatCompletionGemini = async (
         let fullText = '';
         let usage: ChatMessageMetadata['usage'] = undefined;
         let firstTokenTime: number | null = null;
+        let thinkingStartTime: number | null = null;
+        let thinkingEndTime: number | null = null;
+        let providerThinkingTokens: number | undefined = undefined;
         let isInsideThought = false;
 
         const stream = await ai.models.generateContentStream({
@@ -780,7 +820,9 @@ const streamChatCompletionGemini = async (
             for (const part of parts as Array<{ text?: string; thought?: boolean; functionCall?: any }>) {
                 if (part.thought && part.text) {
                     emittedPartText = true;
-                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    const now = Date.now();
+                    if (!firstTokenTime) firstTokenTime = now;
+                    if (!thinkingStartTime) thinkingStartTime = now;
                     let chunkToEmit = part.text;
                     if (!isInsideThought) {
                         chunkToEmit = `<think>\n${part.text}`;
@@ -790,11 +832,13 @@ const streamChatCompletionGemini = async (
                     onChunk({ type: 'content', text: chunkToEmit });
                 } else if (part.text) {
                     emittedPartText = true;
-                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    const now = Date.now();
+                    if (!firstTokenTime) firstTokenTime = now;
                     let chunkToEmit = part.text;
                     if (isInsideThought) {
                         chunkToEmit = `\n</think>\n${part.text}`;
                         isInsideThought = false;
+                        if (!thinkingEndTime) thinkingEndTime = now;
                     }
                     fullText += chunkToEmit;
                     onChunk({ type: 'content', text: chunkToEmit });
@@ -802,11 +846,13 @@ const streamChatCompletionGemini = async (
             }
 
             if (!emittedPartText && chunk.text) {
-                if (!firstTokenTime) firstTokenTime = Date.now();
+                const now = Date.now();
+                if (!firstTokenTime) firstTokenTime = now;
                 let chunkToEmit = chunk.text;
                 if (isInsideThought) {
                     chunkToEmit = `\n</think>\n${chunk.text}`;
                     isInsideThought = false;
+                    if (!thinkingEndTime) thinkingEndTime = now;
                 }
                 fullText += chunkToEmit;
                 onChunk({ type: 'content', text: chunkToEmit });
@@ -832,12 +878,16 @@ const streamChatCompletionGemini = async (
                 onChunk({ type: 'tool_calls', tool_calls });
             }
 
-            const usageMetadata = chunk.usageMetadata;
+            const usageMetadata = chunk.usageMetadata as any;
             if (usageMetadata) {
+                if (typeof usageMetadata.thoughtsTokenCount === 'number' && usageMetadata.thoughtsTokenCount > 0) {
+                    providerThinkingTokens = usageMetadata.thoughtsTokenCount;
+                }
                 usage = {
                     prompt_tokens: usageMetadata.promptTokenCount ?? 0,
                     completion_tokens: usageMetadata.candidatesTokenCount ?? 0,
                     total_tokens: usageMetadata.totalTokenCount ?? ((usageMetadata.promptTokenCount ?? 0) + (usageMetadata.candidatesTokenCount ?? 0)),
+                    ...(providerThinkingTokens !== undefined ? { reasoning_tokens: providerThinkingTokens } : {}),
                 };
             }
         }
@@ -846,6 +896,7 @@ const streamChatCompletionGemini = async (
             const closeTag = '\n</think>';
             fullText += closeTag;
             onChunk({ type: 'content', text: closeTag });
+            if (!thinkingEndTime) thinkingEndTime = Date.now();
         }
         
         const endTime = Date.now();
@@ -871,7 +922,13 @@ const streamChatCompletionGemini = async (
         }
 
         const ttft = firstTokenTime ? (firstTokenTime - startTime) / 1000 : undefined;
-        onDone({ usage, speed, duration, ttft });
+        const parsedThought = parseThoughtAndContent(fullText).thought;
+        const thinkingDuration = thinkingStartTime
+            ? Math.max(0.01, ((thinkingEndTime ?? endTime) - thinkingStartTime) / 1000)
+            : undefined;
+        const thinkingTokens = providerThinkingTokens ?? (parsedThought ? Math.ceil(parsedThought.length / 3.5) : undefined);
+        const thinkingEffort = (parsedThought || thinkingTokens) ? resolveEffectiveThinkingEffort(generationConfig) : undefined;
+        onDone({ usage, speed, duration, ttft, thinkingDuration, thinkingTokens, thinkingEffort });
 
     } catch (e) {
         if (signal.aborted || (e instanceof Error && e.name === 'AbortError')) {
@@ -914,7 +971,7 @@ export const streamChatCompletion = async (
         headers['Authorization'] = `Bearer ${apiKey}`;
     }
 
-    const options = buildOpenAIRequestOptions(provider, generationConfig, true);
+    const options = buildOpenAIRequestOptions(provider, generationConfig, true, modelId);
 
     let normalizedMessages = messages.map(m => {
         if (Array.isArray(m.content)) {
@@ -931,7 +988,7 @@ export const streamChatCompletion = async (
         return m;
     });
 
-    if (generationConfig?.enableThinking === false || generationConfig?.thinkingBudget === 0) {
+    if (isThinkingDisabled(generationConfig)) {
         const NO_THINK_DIRECTIVE = `\n\n[SYSTEM DIRECTIVE: Answer directly and concisely. Do NOT generate internal <think> reasoning blocks or chain-of-thought tags.]`;
         const sysIndex = normalizedMessages.findIndex(m => m.role === 'system');
         if (sysIndex >= 0 && typeof normalizedMessages[sysIndex].content === 'string') {
@@ -976,6 +1033,9 @@ export const streamChatCompletion = async (
     let fullText = '';
     let usage: ChatMessageMetadata['usage'] = undefined;
     let firstTokenTime: number | null = null;
+    let thinkingStartTime: number | null = null;
+    let thinkingEndTime: number | null = null;
+    let providerReasoningTokens: number | undefined = undefined;
     let lineBuffer = '';
 
     let toolCallChunks: { [key: number]: { id: string, name: string, arguments: string } } = {};
@@ -988,6 +1048,14 @@ export const streamChatCompletion = async (
           // Process any remaining data in the buffer if it doesn't end with a newline
           if (lineBuffer.trim()) {
             processLine(lineBuffer.trim());
+          }
+
+          if (isInsideReasoningDelta) {
+            const closeChunk = '\n</think>';
+            isInsideReasoningDelta = false;
+            fullText += closeChunk;
+            onChunk({ type: 'content', text: closeChunk });
+            if (!thinkingEndTime) thinkingEndTime = Date.now();
           }
 
           const endTime = Date.now();
@@ -1004,6 +1072,10 @@ export const streamChatCompletion = async (
               };
           }
 
+          if (usage && providerReasoningTokens !== undefined && usage.reasoning_tokens === undefined) {
+              usage = { ...usage, reasoning_tokens: providerReasoningTokens };
+          }
+
           let speed: number | undefined = undefined;
           if (usage?.completion_tokens) {
             const generationDuration = firstTokenTime ? (endTime - firstTokenTime) / 1000 : duration;
@@ -1013,7 +1085,13 @@ export const streamChatCompletion = async (
           }
           logger.info('Chat stream finished.');
           const ttft = firstTokenTime ? (firstTokenTime - startTime) / 1000 : undefined;
-          onDone({ usage, speed, duration, ttft });
+          const parsedThought = parseThoughtAndContent(fullText).thought;
+          const thinkingDuration = thinkingStartTime
+              ? Math.max(0.01, ((thinkingEndTime ?? endTime) - thinkingStartTime) / 1000)
+              : undefined;
+          const thinkingTokens = providerReasoningTokens ?? (parsedThought ? Math.ceil(parsedThought.length / 3.5) : undefined);
+          const thinkingEffort = (parsedThought || thinkingTokens) ? resolveEffectiveThinkingEffort(generationConfig) : undefined;
+          onDone({ usage, speed, duration, ttft, thinkingDuration, thinkingTokens, thinkingEffort });
           break;
         }
 
@@ -1043,7 +1121,9 @@ export const streamChatCompletion = async (
                 // Support both standard content and API-level reasoning_content / reasoning fields
                 const reasoningDelta = delta?.reasoning_content || delta?.reasoning;
                 if (reasoningDelta) {
-                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    const now = Date.now();
+                    if (!firstTokenTime) firstTokenTime = now;
+                    if (!thinkingStartTime) thinkingStartTime = now;
                     let chunkToEmit = reasoningDelta;
                     if (!isInsideReasoningDelta && !fullText.includes('<think>')) {
                         chunkToEmit = `<think>\n${reasoningDelta}`;
@@ -1056,8 +1136,10 @@ export const streamChatCompletion = async (
 
                 if (isInsideReasoningDelta && delta?.content) {
                     // Close thinking block when transitioning back to normal content
+                    const now = Date.now();
                     const closeChunk = `\n</think>\n${delta.content}`;
                     isInsideReasoningDelta = false;
+                    if (!thinkingEndTime) thinkingEndTime = now;
                     fullText += closeChunk;
                     onChunk({ type: 'content', text: closeChunk });
                     return;
@@ -1066,8 +1148,15 @@ export const streamChatCompletion = async (
                 const contentChunk = delta?.content;
                 
                 if (contentChunk) {
-                    if (!firstTokenTime) firstTokenTime = Date.now();
+                    const now = Date.now();
+                    if (!firstTokenTime) firstTokenTime = now;
                     fullText += contentChunk;
+                    if (!thinkingStartTime && (fullText.includes('<think>') || fullText.includes('<thought>'))) {
+                        thinkingStartTime = now;
+                    }
+                    if (thinkingStartTime && !thinkingEndTime && (fullText.includes('</think>') || fullText.includes('</thought>'))) {
+                        thinkingEndTime = now;
+                    }
                     onChunk({ type: 'content', text: contentChunk });
                 }
                 
@@ -1098,7 +1187,20 @@ export const streamChatCompletion = async (
                     toolCallChunks = {};
                 }
 
-                if (json.usage) usage = json.usage;
+                if (json.usage) {
+                    const rawReasoningTokens =
+                        json.usage.completion_tokens_details?.reasoning_tokens ??
+                        json.usage.reasoning_tokens;
+                    if (typeof rawReasoningTokens === 'number' && rawReasoningTokens > 0) {
+                        providerReasoningTokens = rawReasoningTokens;
+                    }
+                    usage = {
+                        prompt_tokens: json.usage.prompt_tokens ?? 0,
+                        completion_tokens: json.usage.completion_tokens ?? 0,
+                        total_tokens: json.usage.total_tokens ?? ((json.usage.prompt_tokens ?? 0) + (json.usage.completion_tokens ?? 0)),
+                        ...(providerReasoningTokens !== undefined ? { reasoning_tokens: providerReasoningTokens } : {}),
+                    };
+                }
                 if (json.done === true && json.prompt_eval_count !== undefined) {
                     usage = {
                         prompt_tokens: json.prompt_eval_count,
