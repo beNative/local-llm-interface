@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
-import type { ChatMessage, Theme } from '../../types';
+import type { ChatMessage, Model, Theme } from '../../types';
 import { getMessageDomId } from '../../utils/contextAnalytics';
 import BrainCircuitIcon from '../icons/BrainCircuitIcon';
 import SpinnerIcon from '../icons/SpinnerIcon';
@@ -17,7 +17,14 @@ export interface ChatTranscriptProps {
   streamingDraft: string | null;
   retrievalStatus: 'idle' | 'retrieving';
   markdownComponents: Components;
+  models?: Model[];
+  currentModelId?: string;
   onRunCodeSnippet: (language: string, code: string) => void;
+  onEditMessage?: (sessionMessageIndex: number, newText: string) => void;
+  onRegenerateMessage?: (sessionMessageIndex: number, overrideModelId?: string) => void;
+  onContinueMessage?: (sessionMessageIndex: number) => void;
+  onForkFromMessage?: (sessionMessageIndex: number) => void;
+  onDeleteMessage?: (sessionMessageIndex: number) => void;
   scrollToMessageRequest?: { domId: string; nonce: number } | null;
 }
 
@@ -29,7 +36,14 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
   streamingDraft,
   retrievalStatus,
   markdownComponents,
+  models,
+  currentModelId,
   onRunCodeSnippet,
+  onEditMessage,
+  onRegenerateMessage,
+  onContinueMessage,
+  onForkFromMessage,
+  onDeleteMessage,
   scrollToMessageRequest,
 }) => {
   const chatScrollRef = useRef<HTMLElement | null>(null);
@@ -41,15 +55,18 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_MESSAGES);
   const [highlightedDomId, setHighlightedDomId] = useState<string | null>(null);
 
-  const visibleMessages = useMemo(
-    () => messages.filter(m => m.role !== 'system' && m.role !== 'tool'),
+  const visibleEntries = useMemo(
+    () =>
+      messages
+        .map((msg, sessionIndex) => ({ msg, sessionIndex }))
+        .filter(({ msg }) => msg.role !== 'system' && msg.role !== 'tool'),
     [messages],
   );
 
-  const hiddenCount = Math.max(0, visibleMessages.length - visibleCount);
-  const displayedMessages = useMemo(
-    () => (hiddenCount > 0 ? visibleMessages.slice(hiddenCount) : visibleMessages),
-    [visibleMessages, hiddenCount],
+  const hiddenCount = Math.max(0, visibleEntries.length - visibleCount);
+  const displayedEntries = useMemo(
+    () => (hiddenCount > 0 ? visibleEntries.slice(hiddenCount) : visibleEntries),
+    [visibleEntries, hiddenCount],
   );
 
   useEffect(() => {
@@ -76,19 +93,19 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
   useEffect(() => {
     if (!scrollToMessageRequest?.domId) return;
     const { domId } = scrollToMessageRequest;
-    const targetIdx = visibleMessages.findIndex((m, idx) => getMessageDomId(m, idx) === domId);
+    const targetIdx = visibleEntries.findIndex(({ msg }, idx) => getMessageDomId(msg, idx) === domId);
     if (targetIdx === -1) return;
 
-    const currentHidden = Math.max(0, visibleMessages.length - visibleCount);
+    const currentHidden = Math.max(0, visibleEntries.length - visibleCount);
     if (targetIdx < currentHidden) {
       pendingJumpDomIdRef.current = domId;
       isNearBottomRef.current = false;
-      setVisibleCount(visibleMessages.length - targetIdx + 2);
+      setVisibleCount(visibleEntries.length - targetIdx + 2);
       return;
     }
 
     scrollToDomId(domId);
-  }, [scrollToMessageRequest, visibleMessages, visibleCount, scrollToDomId]);
+  }, [scrollToMessageRequest, visibleEntries, visibleCount, scrollToDomId]);
 
   useEffect(() => {
     if (!pendingJumpDomIdRef.current) return;
@@ -96,7 +113,7 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
     if (scrollToDomId(domId)) {
       pendingJumpDomIdRef.current = null;
     }
-  }, [displayedMessages.length, scrollToDomId]);
+  }, [displayedEntries.length, scrollToDomId]);
 
   useEffect(() => {
     return () => {
@@ -163,14 +180,14 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
     if (isNearBottomRef.current) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [sessionId, displayedMessages.length, visibleMessages.length, streamingDraft, retrievalStatus]);
+  }, [sessionId, displayedEntries.length, visibleEntries.length, streamingDraft, retrievalStatus]);
 
   return (
     <main ref={chatScrollRef} className="flex-1 overflow-y-auto p-[var(--space-4)] space-y-[var(--space-6)]">
       {hiddenCount > 0 && (
         <div className="flex flex-wrap items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[--bg-secondary] border border-[--border-primary] text-xs text-[--text-muted]">
           <span>
-            Showing latest {displayedMessages.length} of {visibleMessages.length} messages ({hiddenCount} older hidden for fast loading)
+            Showing latest {displayedEntries.length} of {visibleEntries.length} messages ({hiddenCount} older hidden for fast loading)
           </span>
           <button
             type="button"
@@ -188,21 +205,31 @@ export const ChatTranscript = React.memo<ChatTranscriptProps>(({
           </button>
         </div>
       )}
-      {displayedMessages.map((msg, index) => {
+      {displayedEntries.map(({ msg, sessionIndex }, index) => {
         const absoluteIndex = hiddenCount + index;
-        const isLastMessage = index === displayedMessages.length - 1;
+        const isLastMessage = index === displayedEntries.length - 1;
         const messageDomId = getMessageDomId(msg, absoluteIndex);
         return (
           <MemoizedChatMessage
             key={messageDomId}
             msg={msg}
+            sessionMessageIndex={sessionIndex}
+            isLastVisibleMessage={isLastMessage}
             messageDomId={messageDomId}
             isHighlighted={highlightedDomId === messageDomId}
             markdownComponents={markdownComponents}
             theme={theme}
             isResponding={isLastMessage && isResponding}
+            isSessionBusy={isResponding}
             streamingDraft={isLastMessage ? streamingDraft : null}
+            models={models}
+            currentModelId={currentModelId}
             onRunCodeSnippet={onRunCodeSnippet}
+            onEditMessage={onEditMessage}
+            onRegenerateMessage={onRegenerateMessage}
+            onContinueMessage={onContinueMessage}
+            onForkFromMessage={onForkFromMessage}
+            onDeleteMessage={onDeleteMessage}
           />
         );
       })}

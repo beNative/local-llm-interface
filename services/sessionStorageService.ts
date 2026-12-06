@@ -1,5 +1,6 @@
 import type { ChatSession, ChatSessionSummary } from '../types';
 import { logger } from './logger';
+import { buildSessionSearchPreview } from '../utils/chatExport';
 
 const BROWSER_INDEX_KEY = 'llm_sessions_index';
 const BROWSER_SESSION_PREFIX = 'llm_session_';
@@ -13,6 +14,9 @@ export const toSessionSummary = (session: ChatSession): ChatSessionSummary => ({
   generationConfig: session.generationConfig,
   projectId: session.projectId ?? null,
   agentToolsEnabled: session.agentToolsEnabled,
+  pinned: Boolean(session.pinned),
+  tags: Array.isArray(session.tags) ? session.tags : [],
+  searchPreview: buildSessionSearchPreview(session.messages),
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
   messageCount: Array.isArray(session.messages)

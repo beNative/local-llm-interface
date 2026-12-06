@@ -303,6 +303,8 @@ export interface ChatSession {
   generationConfig?: GenerationConfig;
   projectId: string | null;
   agentToolsEnabled?: boolean;
+  pinned?: boolean;
+  tags?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -316,6 +318,9 @@ export interface ChatSessionSummary {
   generationConfig?: GenerationConfig;
   projectId: string | null;
   agentToolsEnabled?: boolean;
+  pinned?: boolean;
+  tags?: string[];
+  searchPreview?: string;
   createdAt: number;
   updatedAt: number;
   messageCount?: number;
