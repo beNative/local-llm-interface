@@ -50,7 +50,10 @@ interface ChatViewProps {
   onSelectModel: (modelId: string) => void;
   predefinedPrompts: PredefinedPrompt[];
   systemPrompts: SystemPrompt[];
+  savedModelDefaultConfig?: GenerationConfig;
   onSetSessionSystemPrompt: (systemPromptId: string | null) => void;
+  onSetSessionSystemPromptContent?: (content: string) => void;
+  onCreateSystemPrompt?: (title: string, content: string) => void;
   onSetSessionGenerationConfig: (generationConfig: GenerationConfig) => void;
   onSetSessionAgentToolsEnabled: (enabled: boolean) => void;
   onRunCodeSnippet: (language: string, code: string) => void;
@@ -75,7 +78,10 @@ export default function ChatView({
   onSelectModel,
   predefinedPrompts,
   systemPrompts,
+  savedModelDefaultConfig,
   onSetSessionSystemPrompt,
+  onSetSessionSystemPromptContent,
+  onCreateSystemPrompt,
   onSetSessionGenerationConfig,
   onSetSessionAgentToolsEnabled,
   onRunCodeSnippet,
@@ -87,7 +93,13 @@ export default function ChatView({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(session.name);
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
-  const [isParamsOpen, setIsParamsOpen] = useState(false);
+  const [isParamsOpen, setIsParamsOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('local_llm_config_pane_open') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isPromptsOpen, setIsPromptsOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [preciseInputTokens, setPreciseInputTokens] = useState<number>(0);
@@ -181,11 +193,18 @@ export default function ChatView({
   }, [onRegisterInputFocusHandler]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('local_llm_config_pane_open', String(isParamsOpen));
+    } catch {
+      // ignore storage errors
+    }
+  }, [isParamsOpen]);
+
+  useEffect(() => {
     setInput('');
     setAttachedImage(null);
     setIsEditingTitle(false);
     setIsModelSelectorOpen(false);
-    setIsParamsOpen(false);
     setIsPromptsOpen(false);
   }, [session.id]);
 
@@ -643,9 +662,13 @@ export default function ChatView({
         isOpen={isParamsOpen}
         onClose={() => setIsParamsOpen(false)}
         session={session}
+        provider={provider}
         currentModel={currentModel}
         systemPrompts={systemPrompts}
+        savedModelDefaultConfig={savedModelDefaultConfig}
         onSetSessionSystemPrompt={onSetSessionSystemPrompt}
+        onSetSessionSystemPromptContent={onSetSessionSystemPromptContent}
+        onCreateSystemPrompt={onCreateSystemPrompt}
         onSetSessionGenerationConfig={onSetSessionGenerationConfig}
         onSaveModelDefaultConfig={onSaveModelDefaultConfig}
       />

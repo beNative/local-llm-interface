@@ -110,7 +110,75 @@ const CURATED_GEMINI_MODELS: Model[] = [
     },
 ];
 
-const buildGeminiGenerateConfig = (
+export const buildOpenAIRequestOptions = (
+    provider: LLMProviderConfig,
+    generationConfig?: GenerationConfig,
+    includeThinkingControls = false
+): Record<string, any> => {
+    const options: Record<string, any> = {};
+    if (!generationConfig) return options;
+
+    if (generationConfig.temperature !== undefined) options.temperature = generationConfig.temperature;
+    if (generationConfig.topK !== undefined) options.top_k = generationConfig.topK;
+    if (generationConfig.topP !== undefined) options.top_p = generationConfig.topP;
+    if (generationConfig.minP !== undefined) options.min_p = generationConfig.minP;
+    if (generationConfig.repeatPenalty !== undefined) options.repeat_penalty = generationConfig.repeatPenalty;
+    if (generationConfig.frequencyPenalty !== undefined) options.frequency_penalty = generationConfig.frequencyPenalty;
+    if (generationConfig.presencePenalty !== undefined) options.presence_penalty = generationConfig.presencePenalty;
+    if (generationConfig.seed !== undefined && Number.isFinite(generationConfig.seed)) {
+        options.seed = Math.trunc(generationConfig.seed);
+    }
+    if (Array.isArray(generationConfig.stopSequences)) {
+        const cleanedStops = generationConfig.stopSequences.map(s => s.trim()).filter(Boolean);
+        if (cleanedStops.length > 0) {
+            options.stop = cleanedStops;
+        }
+    }
+    if (generationConfig.maxTokens !== undefined && generationConfig.maxTokens > 0) {
+        options.max_tokens = generationConfig.maxTokens;
+    }
+    if (generationConfig.jsonMode) {
+        options.response_format = { type: 'json_object' };
+    }
+
+    if (includeThinkingControls) {
+        if (generationConfig.enableThinking === false || generationConfig.thinkingBudget === 0) {
+            options.thinking = false;
+            options.reasoning_effort = 'none';
+        } else if (generationConfig.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
+            options.thinking_budget = generationConfig.thinkingBudget;
+        }
+    }
+
+    if (resolveProviderEngine(provider) === 'ollama') {
+        const ollamaOptions: Record<string, any> = {};
+        if (generationConfig.maxContext !== undefined && generationConfig.maxContext > 0) {
+            ollamaOptions.num_ctx = generationConfig.maxContext;
+        }
+        if (generationConfig.maxTokens !== undefined && generationConfig.maxTokens > 0) {
+            ollamaOptions.num_predict = generationConfig.maxTokens;
+        }
+        if (generationConfig.minP !== undefined) {
+            ollamaOptions.min_p = generationConfig.minP;
+        }
+        if (generationConfig.repeatPenalty !== undefined) {
+            ollamaOptions.repeat_penalty = generationConfig.repeatPenalty;
+        }
+        if (generationConfig.seed !== undefined && Number.isFinite(generationConfig.seed)) {
+            ollamaOptions.seed = Math.trunc(generationConfig.seed);
+        }
+        if (Object.keys(ollamaOptions).length > 0) {
+            options.options = ollamaOptions;
+        }
+        if (generationConfig.keepAlive && generationConfig.keepAlive.trim()) {
+            options.keep_alive = generationConfig.keepAlive.trim();
+        }
+    }
+
+    return options;
+};
+
+export const buildGeminiGenerateConfig = (
     generationConfig?: GenerationConfig,
     systemInstruction?: string,
     tools?: Tool[],
@@ -121,6 +189,17 @@ const buildGeminiGenerateConfig = (
     if (generationConfig?.temperature !== undefined) config.temperature = generationConfig.temperature;
     if (generationConfig?.topP !== undefined) config.topP = generationConfig.topP;
     if (generationConfig?.topK !== undefined) config.topK = generationConfig.topK;
+    if (generationConfig?.presencePenalty !== undefined) config.presencePenalty = generationConfig.presencePenalty;
+    if (generationConfig?.frequencyPenalty !== undefined) config.frequencyPenalty = generationConfig.frequencyPenalty;
+    if (generationConfig?.seed !== undefined && Number.isFinite(generationConfig.seed)) {
+        config.seed = Math.trunc(generationConfig.seed);
+    }
+    if (Array.isArray(generationConfig?.stopSequences)) {
+        const cleanedStops = generationConfig.stopSequences.map(s => s.trim()).filter(Boolean);
+        if (cleanedStops.length > 0) {
+            config.stopSequences = cleanedStops;
+        }
+    }
     if (generationConfig?.maxTokens !== undefined && generationConfig.maxTokens > 0) {
         config.maxOutputTokens = generationConfig.maxTokens;
     }
@@ -569,32 +648,7 @@ const textCompletionOpenAI = async (
         headers['Authorization'] = `Bearer ${getApiKey(provider, apiKeys)}`;
     }
 
-    const options: Record<string, any> = {};
-    if (generationConfig) {
-        if (generationConfig.temperature !== undefined) options.temperature = generationConfig.temperature;
-        if (generationConfig.topK !== undefined) options.top_k = generationConfig.topK;
-        if (generationConfig.topP !== undefined) options.top_p = generationConfig.topP;
-        const effectiveMaxTokens = generationConfig.maxTokens ?? generationConfig.maxContext;
-        if (effectiveMaxTokens !== undefined && effectiveMaxTokens > 0) {
-            options.max_tokens = effectiveMaxTokens;
-        }
-        if (generationConfig.jsonMode) {
-            options.response_format = { type: 'json_object' };
-        }
-    }
-
-    if (resolveProviderEngine(provider) === 'ollama') {
-        const ollamaOptions: Record<string, any> = {};
-        if (generationConfig?.maxContext || generationConfig?.maxTokens) {
-            ollamaOptions.num_ctx = generationConfig.maxContext || generationConfig.maxTokens;
-        }
-        if (generationConfig?.maxTokens) {
-            ollamaOptions.num_predict = generationConfig.maxTokens;
-        }
-        if (Object.keys(ollamaOptions).length > 0) {
-            options.options = ollamaOptions;
-        }
-    }
+    const options = buildOpenAIRequestOptions(provider, generationConfig, false);
 
     const response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -860,35 +914,7 @@ export const streamChatCompletion = async (
         headers['Authorization'] = `Bearer ${apiKey}`;
     }
 
-    const options: Record<string, any> = {};
-    if (generationConfig) {
-        if (generationConfig.temperature !== undefined) options.temperature = generationConfig.temperature;
-        if (generationConfig.topK !== undefined) options.top_k = generationConfig.topK;
-        if (generationConfig.topP !== undefined) options.top_p = generationConfig.topP;
-        const effectiveMaxTokens = generationConfig.maxTokens ?? generationConfig.maxContext;
-        if (effectiveMaxTokens !== undefined && effectiveMaxTokens > 0) {
-            options.max_tokens = effectiveMaxTokens;
-        }
-        if (generationConfig.enableThinking === false || generationConfig.thinkingBudget === 0) {
-            options.thinking = false;
-            options.reasoning_effort = "none";
-        } else if (generationConfig.thinkingBudget !== undefined && generationConfig.thinkingBudget > 0) {
-            options.thinking_budget = generationConfig.thinkingBudget;
-        }
-    }
-
-    if (resolveProviderEngine(provider) === 'ollama') {
-        const ollamaOptions: Record<string, any> = {};
-        if (generationConfig?.maxContext || generationConfig?.maxTokens) {
-            ollamaOptions.num_ctx = generationConfig.maxContext || generationConfig.maxTokens;
-        }
-        if (generationConfig?.maxTokens) {
-            ollamaOptions.num_predict = generationConfig.maxTokens;
-        }
-        if (Object.keys(ollamaOptions).length > 0) {
-            options.options = ollamaOptions;
-        }
-    }
+    const options = buildOpenAIRequestOptions(provider, generationConfig, true);
 
     let normalizedMessages = messages.map(m => {
         if (Array.isArray(m.content)) {

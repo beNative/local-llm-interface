@@ -262,6 +262,13 @@ export interface GenerationConfig {
   temperature?: number;
   topK?: number;
   topP?: number;
+  minP?: number;
+  repeatPenalty?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  seed?: number;
+  stopSequences?: string[];
+  keepAlive?: string;
   maxTokens?: number;
   maxContext?: number;
   jsonMode?: boolean;

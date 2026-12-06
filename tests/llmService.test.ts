@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamChatCompletion, type StreamChunk } from '../services/llmService';
+import {
+  buildGeminiGenerateConfig,
+  buildOpenAIRequestOptions,
+  streamChatCompletion,
+  type StreamChunk,
+} from '../services/llmService';
 import type { ChatMessageMetadata, LLMProviderConfig } from '../types';
 
 const createSseStream = (chunks: string[]): ReadableStream<Uint8Array> => {
@@ -117,6 +122,73 @@ describe('llmService streamChatCompletion', () => {
           function: { name: 'readFile', arguments: '{"path":"a.txt"}' },
         },
       ],
+    });
+  });
+});
+
+describe('generation config payload builders', () => {
+  it('decouples maxContext from max_tokens and maps advanced sampling + Ollama options', () => {
+    const ollamaProvider: LLMProviderConfig = {
+      id: 'custom_ollama',
+      name: 'Remote Ollama',
+      baseUrl: 'http://192.168.1.20:11434/v1',
+      type: 'openai-compatible',
+      engine: 'ollama',
+      isCustom: true,
+    };
+
+    const optsWithoutMaxTokens = buildOpenAIRequestOptions(ollamaProvider, {
+      maxContext: 131072,
+      minP: 0.05,
+      repeatPenalty: 1.15,
+      frequencyPenalty: 0.2,
+      presencePenalty: 0.1,
+      seed: 42,
+      stopSequences: ['###', '  '],
+      keepAlive: '30m',
+      jsonMode: true,
+    });
+
+    expect(optsWithoutMaxTokens.max_tokens).toBeUndefined();
+    expect(optsWithoutMaxTokens.min_p).toBe(0.05);
+    expect(optsWithoutMaxTokens.repeat_penalty).toBe(1.15);
+    expect(optsWithoutMaxTokens.frequency_penalty).toBe(0.2);
+    expect(optsWithoutMaxTokens.presence_penalty).toBe(0.1);
+    expect(optsWithoutMaxTokens.seed).toBe(42);
+    expect(optsWithoutMaxTokens.stop).toEqual(['###']);
+    expect(optsWithoutMaxTokens.response_format).toEqual({ type: 'json_object' });
+    expect(optsWithoutMaxTokens.keep_alive).toBe('30m');
+    expect(optsWithoutMaxTokens.options).toEqual({
+      num_ctx: 131072,
+      min_p: 0.05,
+      repeat_penalty: 1.15,
+      seed: 42,
+    });
+  });
+
+  it('maps advanced sampling fields cleanly into Gemini GenerateContentConfig', () => {
+    const geminiConfig = buildGeminiGenerateConfig({
+      temperature: 0.4,
+      topP: 0.9,
+      topK: 32,
+      maxTokens: 4096,
+      presencePenalty: 0.3,
+      frequencyPenalty: 0.2,
+      seed: 123,
+      stopSequences: ['STOP'],
+      jsonMode: true,
+    });
+
+    expect(geminiConfig).toMatchObject({
+      temperature: 0.4,
+      topP: 0.9,
+      topK: 32,
+      maxOutputTokens: 4096,
+      presencePenalty: 0.3,
+      frequencyPenalty: 0.2,
+      seed: 123,
+      stopSequences: ['STOP'],
+      responseMimeType: 'application/json',
     });
   });
 });

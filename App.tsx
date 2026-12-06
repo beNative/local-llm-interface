@@ -1046,13 +1046,12 @@ const AppContent: React.FC = () => {
         messages: [{ role: 'system', content: DEFAULT_SYSTEM_PROMPT }],
         systemPromptId: null,
         generationConfig: {
+            ...savedConfig,
             temperature: savedConfig?.temperature ?? 0.8,
             topK: savedConfig?.topK ?? 40,
             topP: savedConfig?.topP ?? 0.9,
-            maxTokens: savedConfig?.maxTokens ?? modelContextLen,
             maxContext: savedConfig?.maxContext ?? modelContextLen,
-            enableThinking: savedConfig?.enableThinking,
-            thinkingBudget: savedConfig?.thinkingBudget,
+            maxTokens: savedConfig?.maxTokens,
         },
         projectId: null,
         agentToolsEnabled: true,
@@ -1084,13 +1083,12 @@ const AppContent: React.FC = () => {
         messages: [{ role: 'system', content: DEFAULT_SYSTEM_PROMPT }],
         systemPromptId: null,
         generationConfig: {
+            ...savedConfig,
             temperature: savedConfig?.temperature ?? 0.8,
             topK: savedConfig?.topK ?? 40,
             topP: savedConfig?.topP ?? 0.9,
-            maxTokens: savedConfig?.maxTokens ?? modelContextLen,
             maxContext: savedConfig?.maxContext ?? modelContextLen,
-            enableThinking: savedConfig?.enableThinking,
-            thinkingBudget: savedConfig?.thinkingBudget,
+            maxTokens: savedConfig?.maxTokens,
         },
         projectId: project.id,
         agentToolsEnabled: true,
@@ -1142,6 +1140,55 @@ const AppContent: React.FC = () => {
     logger.info(`Set system prompt for session ${currentSession.id} to "${systemPrompt?.title || 'Default'}".`);
     applySessionUpdate(updatedSession, true);
   }, [config, applySessionUpdate]);
+
+  const handleSetSessionSystemPromptContent = useCallback((newContent: string) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession) return;
+
+    const newMessages = [...currentSession.messages];
+    const systemMessageIndex = newMessages.findIndex(m => m.role === 'system');
+    if (systemMessageIndex > -1) {
+      newMessages[systemMessageIndex] = { id: newMessages[systemMessageIndex].id, role: 'system', content: newContent };
+    } else {
+      newMessages.unshift({ role: 'system', content: newContent });
+    }
+
+    applySessionUpdate({ ...currentSession, messages: newMessages }, false);
+  }, [applySessionUpdate]);
+
+  const handleCreateSystemPrompt = useCallback((title: string, content: string) => {
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (!trimmedTitle || !trimmedContent) return;
+
+    const newPrompt: SystemPrompt = {
+      id: `sys_${Date.now()}`,
+      title: trimmedTitle,
+      content: trimmedContent,
+    };
+
+    setConfig(c => {
+      if (!c) return null;
+      return {
+        ...c,
+        systemPrompts: [...(c.systemPrompts || []), newPrompt],
+      };
+    });
+
+    const currentSession = activeSessionRef.current;
+    if (currentSession) {
+      const newMessages = [...currentSession.messages];
+      const sysIdx = newMessages.findIndex(m => m.role === 'system');
+      if (sysIdx > -1) {
+        newMessages[sysIdx] = { id: newMessages[sysIdx].id, role: 'system', content: trimmedContent };
+      } else {
+        newMessages.unshift({ role: 'system', content: trimmedContent });
+      }
+      applySessionUpdate({ ...currentSession, systemPromptId: newPrompt.id, messages: newMessages }, true);
+    }
+
+    addToast({ type: 'success', message: `Saved persona "${trimmedTitle}".`, duration: 3000 });
+  }, [applySessionUpdate, addToast]);
 
   const handleSetSessionGenerationConfig = useCallback((generationConfig: GenerationConfig) => {
     const currentSession = activeSessionRef.current;
@@ -1591,7 +1638,10 @@ const AppContent: React.FC = () => {
                         onSelectModel={handleSelectModel}
                         predefinedPrompts={config.predefinedPrompts || []}
                         systemPrompts={config.systemPrompts || []}
+                        savedModelDefaultConfig={config.modelConfigs?.[activeSession.modelId]}
                         onSetSessionSystemPrompt={handleSetSessionSystemPrompt}
+                        onSetSessionSystemPromptContent={handleSetSessionSystemPromptContent}
+                        onCreateSystemPrompt={handleCreateSystemPrompt}
                         onSetSessionGenerationConfig={handleSetSessionGenerationConfig}
                         onSetSessionAgentToolsEnabled={handleSetSessionAgentToolsEnabled}
                         onRunCodeSnippet={handleRunCodeSnippet}
