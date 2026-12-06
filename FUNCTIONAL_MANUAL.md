@@ -128,8 +128,9 @@ The chat view is the primary interface for interacting with the LLM.
 
 ### Session Management
 - **Resizable Sidebar**: Drag the vertical divider to adjust the sidebar width.
-- **Session List**: All your conversations are listed here. Each entry shows the session title and the model used. A **code icon** appears next to chats that are linked to a project.
-- **Session Actions**: Hover over a session to reveal buttons for automatically generating a name or deleting the session.
+- **Search, Pinning & Tags**: Filter conversations instantly by title, model, `#tag`, or message content (`searchPreview`). Pin important chats to the top **Pinned** group, add/remove inline `#tags` per session, and filter by tag chips.
+- **Session List & Background Streaming**: All your conversations are listed here with model labels, project indicators, and a pulsing dot whenever a chat is actively streaming in the background while you work in another conversation.
+- **Session Actions**: Hover over a session to pin/unpin, manage tags, auto-generate a title, or delete the session. Use multi-select mode for bulk deletion.
 
 ### Integrated Python Interpreter (Desktop App Only)
 
@@ -159,17 +160,19 @@ The chat view includes a powerful code interpreter that allows the AI to execute
 - You can then **Accept** the changes, which will directly overwrite the file on your disk, or **Reject** them.
 
 ### Conversation & Controls
-- **Message Input**: The text area automatically grows as you type.
-- **Multimodal Chat**: Use the **paperclip icon** to attach an image.
+- **Model Switching & Chat Export**: Click the model pill in the chat header to **Switch in chat** (keep your conversation going with a different model) or **Start new chat**. Use the **Export** icon in the chat header to download the conversation as Markdown (`.md`), JSON (`.json`), or standalone HTML (`.html`).
+- **Per-Message Actions**: Hover any message to **Copy**, **Edit & Resend** (user messages), **Regenerate** (with the current or an alternate model), **Continue** generation (latest assistant reply), **Fork** into a new branched chat, or **Delete**.
+- **Message Input & Multi-Attachments**: The text area automatically grows as you type. Attach, paste, or drag-and-drop **multiple images** and **document/code files** (`.md`, `.txt`, `.json`, `.csv`, `.pdf`, source code).
 - **Predefined Prompts**: Use the **bookmark icon** to quickly insert one of your saved prompts.
 - **Thinking Effort Quick-Picker**: Use the **Think** button below the prompt box to switch reasoning effort (`Off`, `Auto`, `Low`, `Medium`, `High`, `Max`) on the fly. Reasoning blocks display live elapsed thinking timers and post-response token/duration/effort telemetry.
 - **Interactive Context & Token Inspector**: Click the circular context gauge next to the Send button to inspect a color-coded breakdown of your context window (System Prompt, Tools, User, Assistant, Tool Outputs, Draft Input, and Reserved Output), jump straight to the heaviest messages, or trigger one-click **Prune bulky tool outputs**, **Compact Chat**, and **New w/ Summary** actions. While streaming, a live telemetry pill displays generated tokens and current `tok/sec`.
 - **Configuration & Context Sidebar**: Toggle the right-hand resizable sidebar (`Model & Params` | `Context`) to switch sampling presets (*Precise*, *Balanced*, *Creative*, *Deterministic*), edit the session system prompt inline (or save it as a new Persona), tune advanced sampling (`min_p`, penalties, `seed`, `stop` sequences, `jsonMode`, Ollama `keep_alive`), adjust decoupled **Context Window** (with live local VRAM/KV-cache fit feedback) and **Max Output Tokens**, set Thinking Effort/Budget, and explore interactive per-turn Token & Speed charts.
-- **Stop Generation**: While the model is responding, a red "Stop" button appears, allowing you to interrupt it.
-- **Interactive Code Blocks**: Code blocks in responses are automatically syntax-highlighted. A header on each block displays the detected language and provides several actions:
-  - **Copy**: A button to instantly copy the entire code snippet to your clipboard.
-  - **Run Code**: For Python and JavaScript snippets, a "Run Code" button appears. Clicking it executes the code and displays the output in a modal window. In the browser version, only Python is supported and runs in a sandboxed WASM environment.
-  - **Open in Browser**: For HTML snippets, this button appears and will open the code as a local HTML file in your default web browser.
+- **Stop Generation**: While the active chat is responding, a red "Stop" button appears to interrupt only the active session without affecting other background streams.
+- **Rich Markdown & Interactive Code Blocks**: Assistant responses support offline **LaTeX/KaTeX math**, lazy-loaded **Mermaid diagrams** (*Diagram / Source*), and syntax-highlighted code blocks (including short aliases like `py`, `js`, `ts`, `htm`, `sh`). Actions on code blocks include:
+  - **Preview** (HTML & SVG): Opens an inline sandboxed live preview right inside the chat with *Compact / Tall* height options.
+  - **Copy**: Copies the snippet to your clipboard.
+  - **Run Code**: Runs Python (`py`/`python`) and JavaScript (`js`/`javascript`) snippets and displays output in a modal.
+  - **Open in Browser**: Opens HTML snippets in your default external browser.
 
 ## 9. Application Updates (Desktop App Only)
 
