@@ -346,6 +346,19 @@ async function build() {
     docFiles.map((file) => fs.copy(path.join(appDir, file), path.join(outDir, file)))
   );
 
+  // Copy offline KaTeX CSS/fonts and lazy-loaded Mermaid bundle
+  const katexDistDir = path.join(path.dirname(require.resolve('katex/package.json')), 'dist');
+  const katexOutDir = path.join(outDir, 'katex');
+  await fs.ensureDir(katexOutDir);
+  await Promise.all([
+    fs.copy(path.join(katexDistDir, 'katex.min.css'), path.join(katexOutDir, 'katex.min.css')),
+    fs.copy(path.join(katexDistDir, 'fonts'), path.join(katexOutDir, 'fonts')),
+    fs.copy(
+      path.join(path.dirname(require.resolve('mermaid/package.json')), 'dist', 'mermaid.min.js'),
+      path.join(outDir, 'vendor', 'mermaid.min.js')
+    ),
+  ]);
+
   // Copy Pyodide assets only when explicitly requested (browser-only mode).
   // The Electron desktop app executes Python natively via IPC.
   if (includePyodide) {

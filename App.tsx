@@ -50,6 +50,7 @@ import GlobalErrorBoundary from './components/GlobalErrorBoundary';
 import { generateMessageId } from './utils/messageId';
 import { getToolsForSession } from './services/toolDefinitions';
 import { extractMessagePlainText, pruneToolOutputsInMessages } from './utils/contextAnalytics';
+import { normalizeCodeLanguage } from './utils/codeRunnerUtils';
 import { parseThoughtAndContent } from './utils/thoughtParser';
 
 const MAX_CACHED_SESSIONS = 8;
@@ -61,9 +62,9 @@ const AppContent: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const [view, setView] = useState<View>('chat');
-  const [isResponding, setIsResponding] = useState<boolean>(false);
+  const [respondingSessions, setRespondingSessions] = useState<Record<string, boolean>>({});
   const [isCompacting, setIsCompacting] = useState<boolean>(false);
-  const [liveStreamMetrics, setLiveStreamMetrics] = useState<LiveStreamMetrics | null>(null);
+  const [liveStreamMetricsMap, setLiveStreamMetricsMap] = useState<Record<string, LiveStreamMetrics>>({});
   const [retrievalStatus, setRetrievalStatus] = useState<'idle' | 'retrieving'>('idle');
   const [isElectron, setIsElectron] = useState(false);
   const [isLogPanelVisible, setIsLogPanelVisible] = useState(false);
@@ -73,13 +74,38 @@ const AppContent: React.FC = () => {
   const [paletteAnchorRect, setPaletteAnchorRect] = useState<DOMRect | null>(null);
   const [editingFile, setEditingFile] = useState<{ path: string; name: string } | null>(null);
   const [appVersion, setAppVersion] = useState('');
-  const [pendingToolCalls, setPendingToolCalls] = useState<ToolCall[] | null>(null);
+  const [pendingToolCalls, setPendingToolCalls] = useState<{ sessionId: string; calls: ToolCall[] } | null>(null);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
   const [targetSettingsSection, setTargetSettingsSection] = useState<SettingsSection | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const toolIterationRef = useRef<number>(0);
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const toolIterationsRef = useRef<Map<string, number>>(new Map());
   const MAX_TOOL_ITERATIONS = 10;
   const chatInputFocusHandlerRef = useRef<(() => void) | null>(null);
+
+  const setSessionResponding = useCallback((sessionId: string, active: boolean) => {
+    setRespondingSessions(prev => {
+      if (Boolean(prev[sessionId]) === active) return prev;
+      const next = { ...prev };
+      if (active) {
+        next[sessionId] = true;
+      } else {
+        delete next[sessionId];
+      }
+      return next;
+    });
+  }, []);
+
+  const setSessionLiveMetrics = useCallback((sessionId: string, metrics: LiveStreamMetrics | null) => {
+    setLiveStreamMetricsMap(prev => {
+      if (!metrics) {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      }
+      return { ...prev, [sessionId]: metrics };
+    });
+  }, []);
 
   const toggleLogsTooltip = useTooltipTrigger('Toggle the application logs panel for debugging');
   const mainSidebarRef = useRef<HTMLDivElement>(null);
@@ -122,6 +148,12 @@ const AppContent: React.FC = () => {
   // Derived state from config
   const sessions = sessionSummaries;
   const activeSessionId = config?.activeSessionId;
+  const isResponding = Boolean(activeSessionId && respondingSessions[activeSessionId]);
+  const liveStreamMetrics = activeSessionId ? (liveStreamMetricsMap[activeSessionId] ?? null) : null;
+  const respondingSessionIds = useMemo(
+    () => new Set(Object.keys(respondingSessions).filter(id => respondingSessions[id])),
+    [respondingSessions],
+  );
   const activeSessionSummary = useMemo(
     () => sessionSummaries.find(s => s.id === activeSessionId) || null,
     [sessionSummaries, activeSessionId],
@@ -1107,19 +1139,59 @@ const AppContent: React.FC = () => {
     setView('chat');
   }, [config, models, applySessionUpdate]);
   
-  const handleStopGeneration = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-      setIsResponding(false);
-      setRetrievalStatus('idle');
-      setPendingToolCalls(null);
-      if (activeSessionIdRef.current) {
-          clearStreamingDraft(activeSessionIdRef.current);
-      }
-      logger.info('User requested to stop generation.');
+  const handleSwitchSessionModel = useCallback((modelId: string) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || !config) return;
+    if (currentSession.modelId === modelId && currentSession.providerId === (config.selectedProviderId || currentSession.providerId)) {
+      return;
     }
-  }, [clearStreamingDraft]);
+
+    const savedConfig = config.modelConfigs?.[modelId];
+    const targetModel = models.find(m => m.id === modelId);
+    const modelContextLen = targetModel?.details?.context_length;
+
+    const updatedSession: ChatSession = {
+      ...currentSession,
+      modelId,
+      providerId: config.selectedProviderId || currentSession.providerId,
+      generationConfig: {
+        ...currentSession.generationConfig,
+        ...savedConfig,
+        maxContext: savedConfig?.maxContext ?? modelContextLen ?? currentSession.generationConfig?.maxContext,
+      },
+      updatedAt: Date.now(),
+    };
+    applySessionUpdate(updatedSession, true);
+    addToast({ type: 'info', message: `Switched chat model to ${modelId}.`, duration: 2500 });
+  }, [config, models, applySessionUpdate, addToast]);
+
+  const handleTogglePinSession = useCallback(async (sessionId: string) => {
+    const session = await getFullSession(sessionId);
+    if (!session) return;
+    applySessionUpdate({ ...session, pinned: !session.pinned }, true);
+  }, [getFullSession, applySessionUpdate]);
+
+  const handleUpdateSessionTags = useCallback(async (sessionId: string, tags: string[]) => {
+    const session = await getFullSession(sessionId);
+    if (!session) return;
+    applySessionUpdate({ ...session, tags }, true);
+  }, [getFullSession, applySessionUpdate]);
+
+  const handleStopGeneration = useCallback(() => {
+    const targetSessionId = activeSessionIdRef.current;
+    if (!targetSessionId) return;
+    const controller = abortControllersRef.current.get(targetSessionId);
+    if (controller) {
+      controller.abort();
+      abortControllersRef.current.delete(targetSessionId);
+      setSessionResponding(targetSessionId, false);
+      setSessionLiveMetrics(targetSessionId, null);
+      setRetrievalStatus('idle');
+      setPendingToolCalls(prev => (prev?.sessionId === targetSessionId ? null : prev));
+      clearStreamingDraft(targetSessionId);
+      logger.info(`User requested to stop generation for session ${targetSessionId}.`);
+    }
+  }, [clearStreamingDraft, setSessionResponding, setSessionLiveMetrics]);
   
   const handleSetSessionSystemPrompt = useCallback((systemPromptId: string | null) => {
     const currentSession = activeSessionRef.current;
@@ -1439,9 +1511,14 @@ const AppContent: React.FC = () => {
 
       clearStreamingDraft(sessionId);
 
+      // Abort any existing stream on this exact session (without touching other sessions)
+      const previousController = abortControllersRef.current.get(sessionId);
+      if (previousController) {
+          previousController.abort();
+      }
       const controller = new AbortController();
-      abortControllerRef.current = controller;
-      setIsResponding(true);
+      abortControllersRef.current.set(sessionId, controller);
+      setSessionResponding(sessionId, true);
 
       const project = config.projects?.find(p => p.id === session.projectId);
       const tools = getToolsForSession(session, project, isElectron);
@@ -1469,7 +1546,7 @@ const AppContent: React.FC = () => {
       let thinkingEndedAt: number | null = null;
       let lastMetricsUpdateAt = 0;
 
-      setLiveStreamMetrics({
+      setSessionLiveMetrics(sessionId, {
           startedAt: streamStartedAt,
           firstTokenAt: null,
           thinkingStartedAt: null,
@@ -1500,7 +1577,7 @@ const AppContent: React.FC = () => {
                       const generatedTokens = Math.ceil(accumulatedContent.length / 3.5);
                       const thinkingTokens = parsed.thought ? Math.ceil(parsed.thought.length / 3.5) : 0;
                       const genElapsedSec = Math.max(0.05, (now - firstChunkAt) / 1000);
-                      setLiveStreamMetrics({
+                      setSessionLiveMetrics(sessionId, {
                           startedAt: streamStartedAt,
                           firstTokenAt: firstChunkAt,
                           thinkingStartedAt,
@@ -1516,16 +1593,22 @@ const AppContent: React.FC = () => {
               }
           },
           (err) => { // onError
+             if (abortControllersRef.current.get(sessionId) === controller) {
+                 abortControllersRef.current.delete(sessionId);
+             }
              clearStreamingDraft(sessionId);
-             setLiveStreamMetrics(null);
+             setSessionLiveMetrics(sessionId, null);
              const errorMsg: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: `Sorry, an error occurred: ${err.message}` };
              updateSessionMessages(sessionId, [...messages, errorMsg], true);
-             setIsResponding(false);
+             setSessionResponding(sessionId, false);
           },
           (metadata) => { // onDone
+              if (abortControllersRef.current.get(sessionId) === controller) {
+                  abortControllersRef.current.delete(sessionId);
+              }
               flushStreamingDraftBuffer(sessionId);
               clearStreamingDraft(sessionId);
-              setLiveStreamMetrics(null);
+              setSessionLiveMetrics(sessionId, null);
               let lastMsg: ChatMessage;
 
               if (accumulatedToolCalls.length > 0) {
@@ -1536,7 +1619,7 @@ const AppContent: React.FC = () => {
                       tool_calls: accumulatedToolCalls,
                       metadata,
                   };
-                  setPendingToolCalls(accumulatedToolCalls); // Trigger approval modal
+                  setPendingToolCalls({ sessionId, calls: accumulatedToolCalls }); // Trigger approval modal
               } else {
                   lastMsg = {
                       id: generateMessageId(),
@@ -1544,7 +1627,7 @@ const AppContent: React.FC = () => {
                       content: accumulatedContent,
                       metadata,
                   };
-                   setIsResponding(false);
+                  setSessionResponding(sessionId, false);
               }
 
               updateSessionMessages(sessionId, [...messages, lastMsg], true);
@@ -1552,29 +1635,31 @@ const AppContent: React.FC = () => {
           session.generationConfig
       );
 
-  }, [config, getFullSession, updateSessionMessages, isElectron, appendStreamingDraft, clearStreamingDraft, flushStreamingDraftBuffer]);
+  }, [config, getFullSession, updateSessionMessages, isElectron, appendStreamingDraft, clearStreamingDraft, flushStreamingDraftBuffer, setSessionResponding, setSessionLiveMetrics]);
 
 
   const handleToolApproval = async (approvedCalls: ToolCall[]) => {
-      if (!activeSessionId || !config) return;
+      const targetSessionId = pendingToolCalls?.sessionId || activeSessionId;
+      if (!targetSessionId || !config) return;
       
-      const currentSession = await getFullSession(activeSessionId);
+      const currentSession = await getFullSession(targetSessionId);
       if (!currentSession) return;
 
       // Guard against infinite tool loops
-      toolIterationRef.current += 1;
-      if (toolIterationRef.current > MAX_TOOL_ITERATIONS) {
+      const nextIteration = (toolIterationsRef.current.get(targetSessionId) || 0) + 1;
+      toolIterationsRef.current.set(targetSessionId, nextIteration);
+      if (nextIteration > MAX_TOOL_ITERATIONS) {
           logger.error(`Tool loop exceeded maximum iterations (${MAX_TOOL_ITERATIONS}). Aborting.`);
           const errorMsg: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: `⚠️ Tool execution loop reached the maximum of ${MAX_TOOL_ITERATIONS} iterations and was stopped to prevent runaway usage. Please review the results so far and continue manually if needed.` };
-          updateSessionMessages(activeSessionId, [...currentSession.messages, errorMsg], true);
+          updateSessionMessages(targetSessionId, [...currentSession.messages, errorMsg], true);
           setPendingToolCalls(null);
-          setIsResponding(false);
-          toolIterationRef.current = 0;
+          setSessionResponding(targetSessionId, false);
+          toolIterationsRef.current.set(targetSessionId, 0);
           return;
       }
 
       setPendingToolCalls(null);
-      setIsResponding(true);
+      setSessionResponding(targetSessionId, true);
 
       const project = config.projects?.find(p => p.id === currentSession.projectId) || null;
       
@@ -1590,7 +1675,7 @@ const AppContent: React.FC = () => {
           content: assistantContent,
           tool_calls: approvedCalls,
       };
-      updateSessionMessages(activeSessionId, [...currentSession.messages.slice(0, -1), updatedToolCallMsg], false);
+      updateSessionMessages(targetSessionId, [...currentSession.messages.slice(0, -1), updatedToolCallMsg], false);
       
       let allResults = [];
       for (const call of approvedCalls) {
@@ -1617,20 +1702,20 @@ const AppContent: React.FC = () => {
               content: assistantContent,
               tool_calls: allResults,
           };
-          updateSessionMessages(activeSessionId, [...currentSession.messages.slice(0, -1), finalToolCallMsg], false);
+          updateSessionMessages(targetSessionId, [...currentSession.messages.slice(0, -1), finalToolCallMsg], false);
       }
       
       const newMessages = [...currentSession.messages.slice(0, -1), { ...updatedToolCallMsg, tool_calls: allResults }, ...toolResults];
-      updateSessionMessages(activeSessionId, newMessages, true);
-      await processConversationTurn(activeSessionId, newMessages);
+      updateSessionMessages(targetSessionId, newMessages, true);
+      await processConversationTurn(targetSessionId, newMessages);
   };
   
 
   const handleSendMessage = useCallback(async (content: string | ChatMessageContentPart[], options?: { useRAG: boolean }) => {
     if (!config || !config.activeSessionId) return;
-    toolIterationRef.current = 0; // Reset iteration counter for new user turn
-    
     const sessionId = config.activeSessionId;
+    toolIterationsRef.current.set(sessionId, 0); // Reset iteration counter for new user turn
+    
     const session = await getFullSession(sessionId);
     if (!session) return;
 
@@ -1651,6 +1736,127 @@ const AppContent: React.FC = () => {
     }
 
   }, [config, getFullSession, generateSessionName, updateSessionMessages, processConversationTurn]);
+
+  const handleEditMessage = useCallback(async (sessionMessageIndex: number, newText: string) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || respondingSessions[currentSession.id]) return;
+    const targetMsg = currentSession.messages[sessionMessageIndex];
+    if (!targetMsg || targetMsg.role !== 'user') return;
+
+    const sessionId = currentSession.id;
+    toolIterationsRef.current.set(sessionId, 0);
+
+    // Preserve any attached image parts if the original user message was multimodal
+    let updatedContent: string | ChatMessageContentPart[] = newText;
+    if (Array.isArray(targetMsg.content)) {
+      const imageParts = targetMsg.content.filter(p => p.type === 'image_url');
+      if (imageParts.length > 0) {
+        updatedContent = [{ type: 'text', text: newText }, ...imageParts];
+      }
+    }
+
+    const editedUserMsg: StandardChatMessage = {
+      id: targetMsg.id || generateMessageId(),
+      role: 'user',
+      content: updatedContent,
+    };
+    const messagesUpToEdit = [...currentSession.messages.slice(0, sessionMessageIndex), editedUserMsg];
+    const assistantPlaceholder: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: '' };
+    updateSessionMessages(sessionId, [...messagesUpToEdit, assistantPlaceholder], false);
+    await processConversationTurn(sessionId, messagesUpToEdit);
+  }, [respondingSessions, updateSessionMessages, processConversationTurn]);
+
+  const handleRegenerateMessage = useCallback(async (sessionMessageIndex: number, overrideModelId?: string) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || respondingSessions[currentSession.id]) return;
+    const targetMsg = currentSession.messages[sessionMessageIndex];
+    if (!targetMsg || targetMsg.role !== 'assistant') return;
+
+    const sessionId = currentSession.id;
+    toolIterationsRef.current.set(sessionId, 0);
+
+    if (overrideModelId && overrideModelId !== currentSession.modelId) {
+      const savedConfig = config?.modelConfigs?.[overrideModelId];
+      const targetModel = models.find(m => m.id === overrideModelId);
+      const switchedSession: ChatSession = {
+        ...currentSession,
+        modelId: overrideModelId,
+        providerId: config?.selectedProviderId || currentSession.providerId,
+        generationConfig: {
+          ...currentSession.generationConfig,
+          ...savedConfig,
+          maxContext: savedConfig?.maxContext ?? targetModel?.details?.context_length ?? currentSession.generationConfig?.maxContext,
+        },
+        updatedAt: Date.now(),
+      };
+      applySessionUpdate(switchedSession, true);
+    }
+
+    const prefixMessages = currentSession.messages.slice(0, sessionMessageIndex);
+    const assistantPlaceholder: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: '' };
+    updateSessionMessages(sessionId, [...prefixMessages, assistantPlaceholder], false);
+    await processConversationTurn(sessionId, prefixMessages);
+  }, [respondingSessions, config, models, applySessionUpdate, updateSessionMessages, processConversationTurn]);
+
+  const handleContinueMessage = useCallback(async (sessionMessageIndex: number) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || respondingSessions[currentSession.id]) return;
+    const targetMsg = currentSession.messages[sessionMessageIndex];
+    if (!targetMsg || targetMsg.role !== 'assistant') return;
+
+    const sessionId = currentSession.id;
+    toolIterationsRef.current.set(sessionId, 0);
+
+    const continuePrompt: StandardChatMessage = {
+      id: generateMessageId(),
+      role: 'user',
+      content: 'Continue seamlessly from exactly where your previous response stopped, without repeating what you already wrote.',
+    };
+    const nextMessages = [...currentSession.messages.slice(0, sessionMessageIndex + 1), continuePrompt];
+    const assistantPlaceholder: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: '' };
+    updateSessionMessages(sessionId, [...nextMessages, assistantPlaceholder], false);
+    await processConversationTurn(sessionId, nextMessages);
+  }, [respondingSessions, updateSessionMessages, processConversationTurn]);
+
+  const handleForkFromMessage = useCallback((sessionMessageIndex: number) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession) return;
+
+    const slicedMessages = currentSession.messages.slice(0, sessionMessageIndex + 1).map(m => ({ ...m }));
+    const now = Date.now();
+    const forkedSession: ChatSession = {
+      ...currentSession,
+      id: `session_${now}`,
+      name: `${currentSession.name} (Fork)`,
+      messages: slicedMessages,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    activeSessionIdRef.current = forkedSession.id;
+    applySessionUpdate(forkedSession, true);
+    setConfig(c => (c ? { ...c, activeSessionId: forkedSession.id } : null));
+    addToast({ type: 'success', message: `Forked conversation into "${forkedSession.name}".`, duration: 3000 });
+  }, [applySessionUpdate, addToast]);
+
+  const handleDeleteMessage = useCallback((sessionMessageIndex: number) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || respondingSessions[currentSession.id]) return;
+    const targetMsg = currentSession.messages[sessionMessageIndex];
+    if (!targetMsg || targetMsg.role === 'system') return;
+
+    const nextMessages = currentSession.messages.filter((msg, idx) => {
+      if (idx === sessionMessageIndex) return false;
+      // Clean up orphaned tool responses belonging to a deleted assistant tool_call message
+      if ('tool_calls' in targetMsg && targetMsg.tool_calls && msg.role === 'tool') {
+        const callIds = new Set(targetMsg.tool_calls.map(tc => tc.id));
+        if (callIds.has(msg.tool_call_id)) return false;
+      }
+      return true;
+    });
+    updateSessionMessages(currentSession.id, nextMessages, true);
+  }, [respondingSessions, updateSessionMessages]);
 
   const handleInjectContentForChat = (filename: string, content: string) => {
     const formattedContent = `Here is the content of \`${filename}\` for context:\n\n\`\`\`\n${content}\n\`\`\`\n\nI have a question about this file.`;
@@ -1695,8 +1901,9 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const handleRunCodeSnippet = useCallback(async (language: string, code: string) => {
-    logger.info(`Run code snippet requested: ${language}. Electron bridge available: ${isElectron}.`);
+  const handleRunCodeSnippet = useCallback(async (rawLanguage: string, code: string) => {
+    const language = normalizeCodeLanguage(rawLanguage);
+    logger.info(`Run code snippet requested: ${language} (raw: ${rawLanguage}). Electron bridge available: ${isElectron}.`);
     if (!isElectron) {
         if (language === 'python') {
             logger.info('Running Python code snippet in browser using Pyodide.');
@@ -1835,6 +2042,7 @@ const AppContent: React.FC = () => {
                         onPrefillConsumed={onPrefillConsumed}
                         models={models}
                         onSelectModel={handleSelectModel}
+                        onSwitchSessionModel={handleSwitchSessionModel}
                         predefinedPrompts={config.predefinedPrompts || []}
                         systemPrompts={config.systemPrompts || []}
                         savedModelDefaultConfig={config.modelConfigs?.[activeSession.modelId]}
@@ -1852,6 +2060,11 @@ const AppContent: React.FC = () => {
                         onPruneToolOutputs={handlePruneToolOutputs}
                         onCompactChat={handleCompactChat}
                         onStartFreshWithSummary={handleStartFreshWithSummary}
+                        onEditMessage={handleEditMessage}
+                        onRegenerateMessage={handleRegenerateMessage}
+                        onContinueMessage={handleContinueMessage}
+                        onForkFromMessage={handleForkFromMessage}
+                        onDeleteMessage={handleDeleteMessage}
                     />
                 );
              }
@@ -1920,9 +2133,14 @@ const AppContent: React.FC = () => {
               {runOutput && <RunOutputModal runOutput={runOutput} onClose={() => setRunOutput(null)} />}
               {pendingToolCalls && (
                   <ToolCallApprovalModal
-                    toolCalls={pendingToolCalls}
+                    toolCalls={pendingToolCalls.calls}
                     onFinalize={handleToolApproval}
-                    onClose={() => { setPendingToolCalls(null); setIsResponding(false); toolIterationRef.current = 0; }}
+                    onClose={() => {
+                      const sid = pendingToolCalls.sessionId;
+                      setPendingToolCalls(null);
+                      setSessionResponding(sid, false);
+                      toolIterationsRef.current.set(sid, 0);
+                    }}
                   />
               )}
               
@@ -1966,11 +2184,14 @@ const AppContent: React.FC = () => {
                       <SessionSidebar
                         sessions={sessions}
                         activeSessionId={activeSessionId || null}
+                        respondingSessionIds={respondingSessionIds}
                         onNewChat={handleNewChat}
                         onSelectSession={handleSelectSession}
                         onDeleteSession={handleDeleteSession}
                         onDeleteMultipleSessions={handleDeleteMultipleSessions}
                         onGenerateSessionName={handleManualGenerateSessionName}
+                        onTogglePinSession={handleTogglePinSession}
+                        onUpdateSessionTags={handleUpdateSessionTags}
                       />
                     </div>
                     <div

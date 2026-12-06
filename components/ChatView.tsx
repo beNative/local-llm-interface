@@ -16,6 +16,23 @@ import { useClickOutside } from '../hooks/useClickOutside';
 import { countTokens } from '../services/tokenizerService';
 import { analyzeSessionContext } from '../utils/contextAnalytics';
 import {
+  exportSessionToHtml,
+  exportSessionToJson,
+  exportSessionToMarkdown,
+  sanitizeExportFilename,
+  triggerFileDownload,
+} from '../utils/chatExport';
+import {
+  type AttachedFileItem,
+  type AttachedImageItem,
+  buildMessagePayloadWithAttachments,
+  extractBasicPdfText,
+  getFileExtension,
+  inferFileLanguage,
+  isImageFile,
+  isSupportedDocumentFile,
+} from '../utils/attachmentUtils';
+import {
   THINKING_EFFORT_OPTIONS,
   buildThinkingEffortUpdate,
   formatCompactTokenCount,
@@ -57,6 +74,7 @@ interface ChatViewProps {
   onPrefillConsumed: () => void;
   models: Model[];
   onSelectModel: (modelId: string) => void;
+  onSwitchSessionModel?: (modelId: string) => void;
   predefinedPrompts: PredefinedPrompt[];
   systemPrompts: SystemPrompt[];
   savedModelDefaultConfig?: GenerationConfig;
@@ -74,6 +92,11 @@ interface ChatViewProps {
   onPruneToolOutputs?: () => void;
   onCompactChat?: () => void;
   onStartFreshWithSummary?: () => void;
+  onEditMessage?: (sessionMessageIndex: number, newText: string) => void;
+  onRegenerateMessage?: (sessionMessageIndex: number, overrideModelId?: string) => void;
+  onContinueMessage?: (sessionMessageIndex: number) => void;
+  onForkFromMessage?: (sessionMessageIndex: number) => void;
+  onDeleteMessage?: (sessionMessageIndex: number) => void;
 }
 
 export default function ChatView({
@@ -91,6 +114,7 @@ export default function ChatView({
   onPrefillConsumed,
   models,
   onSelectModel,
+  onSwitchSessionModel,
   predefinedPrompts,
   systemPrompts,
   savedModelDefaultConfig,
@@ -108,12 +132,20 @@ export default function ChatView({
   onPruneToolOutputs,
   onCompactChat,
   onStartFreshWithSummary,
+  onEditMessage,
+  onRegenerateMessage,
+  onContinueMessage,
+  onForkFromMessage,
+  onDeleteMessage,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
-  const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [attachedImages, setAttachedImages] = useState<AttachedImageItem[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>([]);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(session.name);
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
+  const [modelSwitchMode, setModelSwitchMode] = useState<'switch' | 'new'>('switch');
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [isParamsOpen, setIsParamsOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem('local_llm_config_pane_open') === 'true';
@@ -140,6 +172,7 @@ export default function ChatView({
   const thinkingButtonRef = useRef<HTMLButtonElement>(null);
   const contextPopoverRef = useRef<HTMLDivElement>(null);
   const contextButtonRef = useRef<HTMLButtonElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
 
   const { messages, name: sessionName, projectId, agentToolsEnabled } = session;
 
@@ -158,6 +191,11 @@ export default function ChatView({
     return id.includes('gemini') || id.includes('gpt-') || id.includes('claude') || id.includes('llama-3') || id.includes('mistral') || id.includes('qwen');
   }, [currentModel]);
 
+  const draftTextWithFiles = useMemo(() => {
+    if (attachedFiles.length === 0) return input;
+    return [input, ...attachedFiles.map(f => f.content)].filter(Boolean).join('\n\n');
+  }, [input, attachedFiles]);
+
   const contextBreakdown = useMemo(
     () =>
       analyzeSessionContext({
@@ -165,12 +203,12 @@ export default function ChatView({
         currentModel,
         provider,
         systemPrompts,
-        draftInput: input,
-        preciseInputTokens,
-        hasAttachedImage: Boolean(attachedImage),
+        draftInput: draftTextWithFiles,
+        preciseInputTokens: attachedFiles.length === 0 ? preciseInputTokens : 0,
+        hasAttachedImage: attachedImages.length > 0,
         hasProjectTools: Boolean(projectId && agentToolsEnabled),
       }),
-    [session, currentModel, provider, systemPrompts, input, preciseInputTokens, attachedImage, projectId, agentToolsEnabled],
+    [session, currentModel, provider, systemPrompts, draftTextWithFiles, preciseInputTokens, attachedFiles.length, attachedImages.length, projectId, agentToolsEnabled],
   );
 
   const contextStats = {
@@ -200,11 +238,11 @@ export default function ChatView({
   const visionTooltip = useTooltipTrigger('This model supports image analysis (Vision)');
   const toolsTooltip = useTooltipTrigger('This model supports native tool use (Function Calling)');
   const titleTooltip = useTooltipTrigger('Click to rename');
-  const modelTooltip = useTooltipTrigger('Start new chat with a different model');
+  const modelTooltip = useTooltipTrigger('Switch model in this chat or start a new chat');
   const projectContextTooltip = useTooltipTrigger(`This chat has context of the project: ${currentProject?.name}.`);
   const agentToolsTooltip = useTooltipTrigger('Enable Project Agent: Allows the AI to read/write files and run commands in your project to answer questions and perform tasks.');
-  const removeImgTooltip = useTooltipTrigger('Remove image');
-  const attachImgTooltip = useTooltipTrigger('Attach image');
+  const removeImgTooltip = useTooltipTrigger('Remove attachment');
+  const attachImgTooltip = useTooltipTrigger('Attach images or document/code files');
   const predefinedPromptsTooltip = useTooltipTrigger('Use a predefined prompt');
   const stopGenTooltip = useTooltipTrigger('Stop generating');
   const sendMsgTooltip = useTooltipTrigger('Send message');
@@ -235,9 +273,11 @@ export default function ChatView({
 
   useEffect(() => {
     setInput('');
-    setAttachedImage(null);
+    setAttachedImages([]);
+    setAttachedFiles([]);
     setIsEditingTitle(false);
     setIsModelSelectorOpen(false);
+    setIsExportMenuOpen(false);
     setIsPromptsOpen(false);
     setIsThinkingPickerOpen(false);
     setIsContextPopoverOpen(false);
@@ -252,6 +292,7 @@ export default function ChatView({
   }, [isEditingTitle]);
 
   useClickOutside(modelSelectorRef, () => setIsModelSelectorOpen(false), isModelSelectorOpen);
+  useClickOutside(exportMenuRef, () => setIsExportMenuOpen(false), isExportMenuOpen);
   useClickOutside([promptsPopoverRef, promptsButtonRef], () => setIsPromptsOpen(false), isPromptsOpen);
   useClickOutside([thinkingPickerRef, thinkingButtonRef], () => setIsThinkingPickerOpen(false), isThinkingPickerOpen);
   useClickOutside([contextPopoverRef, contextButtonRef], () => setIsContextPopoverOpen(false), isContextPopoverOpen);
@@ -294,22 +335,18 @@ export default function ChatView({
     return () => clearTimeout(timer);
   }, [input, currentModel?.id]);
 
-  const handleSend = () => {
-    if ((!input.trim() && !attachedImage) || isResponding) return;
+  const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
 
-    if (attachedImage) {
-      const contentParts: ChatMessageContentPart[] = [];
-      if (input.trim()) {
-        contentParts.push({ type: 'text', text: input.trim() });
-      }
-      contentParts.push({ type: 'image_url', image_url: { url: attachedImage, detail: 'auto' } });
-      onSendMessage(contentParts);
-    } else {
-      onSendMessage(input.trim());
-    }
+  const handleSend = () => {
+    if ((!input.trim() && !hasAttachments) || isResponding) return;
+
+    const payload = buildMessagePayloadWithAttachments(input, attachedImages, attachedFiles);
+    if (typeof payload === 'string' && !payload.trim()) return;
+    onSendMessage(payload);
 
     setInput('');
-    setAttachedImage(null);
+    setAttachedImages([]);
+    setAttachedFiles([]);
   };
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -319,13 +356,73 @@ export default function ChatView({
     }
   };
 
-  const handleImageChange = (file: File | null) => {
-    if (file && file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setAttachedImage(reader.result as string);
-      };
-      reader.readAsDataURL(file);
+  const handleFilesSelected = (fileList: FileList | File[] | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+
+    for (const file of files) {
+      if (isImageFile(file)) {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = reader.result as string;
+          if (!dataUrl) return;
+          setAttachedImages(prev => [
+            ...prev,
+            { id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name: file.name, dataUrl },
+          ]);
+        };
+        reader.readAsDataURL(file);
+      } else if (isSupportedDocumentFile(file)) {
+        const ext = getFileExtension(file.name);
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          let content = '';
+          if (ext === 'pdf' && reader.result instanceof ArrayBuffer) {
+            content = extractBasicPdfText(reader.result);
+          } else if (typeof reader.result === 'string') {
+            content = reader.result;
+          }
+          if (!content.trim()) return;
+          setAttachedFiles(prev => [
+            ...prev,
+            {
+              id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name,
+              size: file.size,
+              content,
+              language: inferFileLanguage(file.name),
+            },
+          ]);
+        };
+        if (ext === 'pdf') {
+          reader.readAsArrayBuffer(file);
+        } else {
+          reader.readAsText(file);
+        }
+      }
+    }
+  };
+
+  const handleExportSession = (format: 'md' | 'json' | 'html') => {
+    setIsExportMenuOpen(false);
+    if (format === 'md') {
+      triggerFileDownload(
+        sanitizeExportFilename(session.name, 'md'),
+        exportSessionToMarkdown(session),
+        'text/markdown;charset=utf-8',
+      );
+    } else if (format === 'json') {
+      triggerFileDownload(
+        sanitizeExportFilename(session.name, 'json'),
+        exportSessionToJson(session),
+        'application/json;charset=utf-8',
+      );
+    } else {
+      triggerFileDownload(
+        sanitizeExportFilename(session.name, 'html'),
+        exportSessionToHtml(session),
+        'text/html;charset=utf-8',
+      );
     }
   };
 
@@ -363,14 +460,18 @@ export default function ChatView({
 
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData.items;
+    const pastedFiles: File[] = [];
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
         const file = items[i].getAsFile();
         if (file) {
-          handleImageChange(file);
-          e.preventDefault();
+          pastedFiles.push(file);
         }
       }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      handleFilesSelected(pastedFiles);
     }
   };
 
@@ -381,16 +482,13 @@ export default function ChatView({
 
     const files = e.dataTransfer.files;
     if (files && files.length > 0) {
-      const file = files[0];
-      if (file.type.startsWith('image/')) {
-        handleImageChange(file);
-      }
+      handleFilesSelected(files);
     }
   };
 
   const markdownComponents = useMemo<Components>(() => ({
     code({ inline, className, children, ...props }: any) {
-      const match = /language-(\w+)/.exec(className || '');
+      const match = /language-([\w+-]+)/.exec(className || '');
       const codeString = String(children).replace(/\n$/, '');
 
       return !inline && match ? (
@@ -430,22 +528,70 @@ export default function ChatView({
                 <ChevronDownIcon className={`w-4 h-4 text-[--text-muted] transition-transform ${isModelSelectorOpen ? 'rotate-180' : ''}`} />
               </button>
               {isModelSelectorOpen && (
-                <div className="absolute top-full left-0 mt-2 w-72 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-2xl z-50 overflow-hidden">
-                  <div className="p-3 text-xs font-bold uppercase tracking-wider text-[--text-muted] bg-[--bg-sidebar] border-b border-[--border-primary]">Change Model</div>
+                <div className="absolute top-full left-0 mt-2 w-80 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-2xl z-50 overflow-hidden">
+                  <div className="p-2.5 bg-[--bg-sidebar] border-b border-[--border-primary] space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[--text-muted]">
+                      Change Model
+                    </div>
+                    {onSwitchSessionModel && (
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[--bg-tertiary] border border-[--border-primary] text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setModelSwitchMode('switch')}
+                          className={`py-1 px-2 rounded-md font-semibold transition-colors ${
+                            modelSwitchMode === 'switch'
+                              ? 'bg-[--accent-chat] text-white'
+                              : 'text-[--text-muted] hover:text-[--text-primary]'
+                          }`}
+                        >
+                          Switch in chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setModelSwitchMode('new')}
+                          className={`py-1 px-2 rounded-md font-semibold transition-colors ${
+                            modelSwitchMode === 'new'
+                              ? 'bg-[--accent-chat] text-white'
+                              : 'text-[--text-muted] hover:text-[--text-primary]'
+                          }`}
+                        >
+                          Start new chat
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <div className="max-h-80 overflow-y-auto">
-                    {models.map(model => (
-                      <button
-                        key={model.id}
-                        onClick={() => {
-                          onSelectModel(model.id);
-                          setIsModelSelectorOpen(false);
-                        }}
-                        className="w-full text-left px-4 py-2.5 text-sm hover:bg-[--bg-hover] transition-colors border-b border-[--border-primary]/5 last:border-0"
-                      >
-                        <div className="font-medium text-[--text-primary]">{model.id}</div>
-                        <div className="text-xs text-[--text-muted] truncate">{model.owned_by || provider?.name || ''}</div>
-                      </button>
-                    ))}
+                    {models.map(model => {
+                      const isCurrent = model.id === session.modelId;
+                      return (
+                        <button
+                          key={model.id}
+                          onClick={() => {
+                            if (modelSwitchMode === 'switch' && onSwitchSessionModel) {
+                              onSwitchSessionModel(model.id);
+                            } else {
+                              onSelectModel(model.id);
+                            }
+                            setIsModelSelectorOpen(false);
+                          }}
+                          className={`w-full text-left px-4 py-2.5 text-sm hover:bg-[--bg-hover] transition-colors border-b border-[--border-primary]/5 last:border-0 ${
+                            isCurrent ? 'bg-[--accent-chat]/10' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`font-medium truncate ${isCurrent ? 'text-[--accent-chat]' : 'text-[--text-primary]'}`}>
+                              {model.id}
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[--accent-chat]/15 text-[--accent-chat]">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[--text-muted] truncate">{model.owned_by || provider?.name || ''}</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -480,6 +626,47 @@ export default function ChatView({
                 <span className="hidden sm:inline">Project Context</span>
               </div>
             )}
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsExportMenuOpen(prev => !prev)}
+                className={`p-2 rounded-lg transition-colors ${isExportMenuOpen ? 'bg-[--bg-hover] text-[--text-primary]' : 'text-[--text-muted] hover:bg-[--bg-hover] hover:text-[--text-primary]'}`}
+                title="Export conversation (Markdown, JSON, HTML)"
+                aria-label="Export conversation"
+              >
+                <Icon name="fileText" className="w-4 h-4" />
+              </button>
+              {isExportMenuOpen && (
+                <div className="absolute top-full right-0 mt-2 w-44 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-2xl z-50 overflow-hidden">
+                  <div className="px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-[--text-muted] bg-[--bg-sidebar] border-b border-[--border-primary]">
+                    Export Chat
+                  </div>
+                  <div className="p-1">
+                    <button
+                      type="button"
+                      onClick={() => handleExportSession('md')}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[--text-secondary] hover:bg-[--bg-hover] hover:text-[--text-primary]"
+                    >
+                      Markdown (.md)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportSession('json')}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[--text-secondary] hover:bg-[--bg-hover] hover:text-[--text-primary]"
+                    >
+                      JSON (.json)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportSession('html')}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[--text-secondary] hover:bg-[--bg-hover] hover:text-[--text-primary]"
+                    >
+                      Standalone HTML (.html)
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               onClick={() => setIsParamsOpen(prev => !prev)}
               className={`p-2 rounded-lg transition-colors ${isParamsOpen ? 'bg-[--accent-chat] text-white' : 'text-[--text-muted] hover:bg-[--bg-hover]'}`}
@@ -498,7 +685,14 @@ export default function ChatView({
           streamingDraft={streamingDraft}
           retrievalStatus={retrievalStatus}
           markdownComponents={markdownComponents}
+          models={models}
+          currentModelId={session.modelId}
           onRunCodeSnippet={onRunCodeSnippet}
+          onEditMessage={onEditMessage}
+          onRegenerateMessage={onRegenerateMessage}
+          onContinueMessage={onContinueMessage}
+          onForkFromMessage={onForkFromMessage}
+          onDeleteMessage={onDeleteMessage}
           scrollToMessageRequest={scrollToMessageRequest}
         />
 
@@ -507,29 +701,55 @@ export default function ChatView({
             <div className="absolute inset-0 z-50 flex items-center justify-center bg-[--bg-backdrop] backdrop-blur-sm">
               <div className="flex flex-col items-center p-8 border-4 border-dashed border-[--accent-chat] rounded-3xl bg-[--bg-primary] shadow-2xl">
                 <PaperclipIcon className="w-16 h-16 text-[--accent-chat] mb-4 animate-bounce" />
-                <p className="text-xl font-bold text-[--text-primary]">Drop Image Here</p>
-                <p className="text-[--text-muted]">to analyze it with {session.modelId}</p>
+                <p className="text-xl font-bold text-[--text-primary]">Drop Images or Files Here</p>
+                <p className="text-[--text-muted]">Images, PDFs, Markdown, CSV, JSON &amp; source code</p>
               </div>
             </div>
           )}
 
           <div className="max-w-4xl mx-auto relative">
-            {attachedImage && (
-              <div className="absolute bottom-full left-0 mb-4 p-2 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-xl flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2">
-                <div className="relative w-16 h-16 rounded-lg overflow-hidden border border-[--border-secondary]">
-                  <img src={attachedImage} className="w-full h-full object-cover" alt="Attachment" />
-                  <button
-                    {...removeImgTooltip}
-                    onClick={() => setAttachedImage(null)}
-                    className="absolute top-1 right-1 p-1 bg-red-500 text-white rounded-full shadow-lg hover:bg-red-600 transition-colors"
+            {hasAttachments && (
+              <div className="mb-2.5 p-2.5 bg-[--bg-secondary] border border-[--border-primary] rounded-xl shadow-lg flex flex-wrap items-center gap-2.5 animate-in fade-in slide-in-from-bottom-2">
+                {attachedImages.map(img => (
+                  <div
+                    key={img.id}
+                    className="relative w-16 h-16 rounded-lg overflow-hidden border border-[--border-secondary] flex-shrink-0 group"
+                    title={img.name}
                   >
-                    <XIcon className="w-3 h-3" />
-                  </button>
-                </div>
-                <div className="pr-4">
-                  <p className="text-xs font-bold text-[--text-primary]">Image Ready</p>
-                  <p className="text-[10px] text-[--text-muted]">Analysis enabled for this model</p>
-                </div>
+                    <img src={img.dataUrl} className="w-full h-full object-cover" alt={img.name} />
+                    <button
+                      type="button"
+                      {...removeImgTooltip}
+                      onClick={() => setAttachedImages(prev => prev.filter(item => item.id !== img.id))}
+                      className="absolute top-1 right-1 p-0.5 bg-red-500 text-white rounded-full shadow-lg hover:bg-red-600 transition-colors"
+                    >
+                      <XIcon className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {attachedFiles.map(file => (
+                  <div
+                    key={file.id}
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[--bg-tertiary] border border-[--border-primary] text-xs max-w-[220px]"
+                    title={`${file.name} (${Math.ceil(file.content.length / 3.5)} est. tokens)`}
+                  >
+                    <Icon name="fileText" className="w-3.5 h-3.5 text-[--accent-chat] flex-shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[--text-primary] text-[11px]">{file.name}</div>
+                      <div className="text-[9px] font-mono text-[--text-muted]">
+                        ~{Math.ceil(file.content.length / 3.5).toLocaleString()} tok
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFiles(prev => prev.filter(item => item.id !== file.id))}
+                      className="p-0.5 rounded text-[--text-muted] hover:text-red-400 transition-colors"
+                      aria-label={`Remove ${file.name}`}
+                    >
+                      <XIcon className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 
@@ -556,13 +776,14 @@ export default function ChatView({
                     <Icon name="plus" className="w-4 h-4" />
                     <input
                       type="file"
+                      multiple
                       ref={fileInputRef}
                       onChange={(e) => {
-                        handleImageChange(e.target.files ? e.target.files[0] : null);
+                        handleFilesSelected(e.target.files);
                         e.target.value = '';
                       }}
                       className="hidden"
-                      accept="image/*"
+                      accept="image/*,.txt,.md,.markdown,.json,.csv,.tsv,.xml,.yaml,.yml,.toml,.html,.htm,.css,.scss,.js,.jsx,.mjs,.cjs,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.rb,.php,.sql,.sh,.bash,.ps1,.pas,.dpr,.log,.pdf"
                     />
                   </button>
 
@@ -810,8 +1031,8 @@ export default function ChatView({
                     <button
                       {...sendMsgTooltip}
                       onClick={handleSend}
-                      disabled={!input.trim() && !attachedImage}
-                      className={`p-2 rounded-xl transition-all flex items-center gap-2 px-4 ${(!input.trim() && !attachedImage) ? 'bg-[--bg-tertiary] text-[--text-muted] cursor-not-allowed' : 'bg-[--accent-chat] text-white hover:opacity-90 shadow-lg shadow-blue-500/20'}`}
+                      disabled={!input.trim() && !hasAttachments}
+                      className={`p-2 rounded-xl transition-all flex items-center gap-2 px-4 ${(!input.trim() && !hasAttachments) ? 'bg-[--bg-tertiary] text-[--text-muted] cursor-not-allowed' : 'bg-[--accent-chat] text-white hover:opacity-90 shadow-lg shadow-blue-500/20'}`}
                     >
                       <span className="text-xs font-bold uppercase tracking-wider">Send</span>
                       <SendIcon className="w-4 h-4" />

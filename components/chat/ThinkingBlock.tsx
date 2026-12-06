@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import type { Theme, ThinkingEffort } from '../../types';
 import { getThinkingEffortOption } from '../../utils/generationPresets';
 import BrainCircuitIcon from '../icons/BrainCircuitIcon';
 import ChevronDownIcon from '../icons/ChevronDownIcon';
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
 
 const formatThinkingTokens = (tokens: number): string => {
   if (tokens >= 1000) {
@@ -109,7 +112,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(({
 
       {isExpanded && (
         <div className="p-3.5 border-t border-[--border-primary]/40 text-xs font-mono text-[--text-secondary] bg-[--bg-secondary]/70 max-h-80 overflow-y-auto leading-relaxed custom-scrollbar">
-          <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
+          <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={markdownComponents}>
             {thought}
           </ReactMarkdown>
         </div>

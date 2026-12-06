@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import { copyFile, mkdir, readdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import * as path from 'path';
 import type { ChatSession, ChatSessionSummary } from '../types';
+import { buildSessionSearchPreview } from '../utils/chatExport';
 
 const fileWriteQueues = new Map<string, Promise<void>>();
 
@@ -53,6 +54,9 @@ export const toSessionSummary = (session: ChatSession): ChatSessionSummary => ({
   generationConfig: session.generationConfig,
   projectId: session.projectId ?? null,
   agentToolsEnabled: session.agentToolsEnabled,
+  pinned: Boolean(session.pinned),
+  tags: Array.isArray(session.tags) ? session.tags : [],
+  searchPreview: buildSessionSearchPreview(session.messages),
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
   messageCount: Array.isArray(session.messages)
