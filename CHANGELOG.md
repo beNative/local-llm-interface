@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.27.0] - 2026-12-06
 
 ### Added
 - **Redesigned Resizable Configuration Pane (`ChatConfigSidebar`)**: Rebuilt the right-hand chat configuration sidebar with a draggable width handle (`280px`–`520px`, persisted in `localStorage`), persistent open/closed state across session switches, sticky header/footer with live `N modified` badge and global/per-field reset controls, a top Model Capability Card (parameter size, quantization, family, native context, and `Reasoning`/`Vision`/`Tools` badges), and collapsible accordion sections.
