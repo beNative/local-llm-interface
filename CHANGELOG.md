@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Redesigned Resizable Configuration Pane (`ChatConfigSidebar`)**: Rebuilt the right-hand chat configuration sidebar with a draggable width handle (`280px`–`520px`, persisted in `localStorage`), persistent open/closed state across session switches, sticky header/footer with live `N modified` badge and global/per-field reset controls, a top Model Capability Card (parameter size, quantization, family, native context, and `Reasoning`/`Vision`/`Tools` badges), and collapsible accordion sections.
+- **Quick Sampling Presets & Advanced Local LLM Parameters**: Added 1-click sampling profiles (*Precise*, *Balanced*, *Creative*, *Deterministic*) and an *Advanced Sampling* section exposing `min_p`, `repeat_penalty`, `frequency_penalty`, `presence_penalty`, `seed` (with randomizer), `stop` sequences (chip input), `jsonMode`, and Ollama `keep_alive` (`0`, `5m`, `30m`, `1h`).
+- **Inline Session System Prompt Editing**: Made the active session system prompt directly editable inline inside the Configuration Pane with `Custom` override indicators, one-click *Revert*, and *Save as new Persona*.
+- **Thinking Effort Controls & Reasoning Telemetry**: Added 6-level Thinking Effort controls (`Off`, `Auto`, `Low`, `Medium`, `High`, `Max`) plus an optional Thinking Token Budget override in both the Configuration Pane and a quick-picker popover below the chat composer, with provider-native mapping across OpenAI/LM Studio/vLLM (`reasoning_effort`), Ollama (`think` / `gpt-oss` effort levels), and Google Gemini 2.5+ (`thinkingConfig`). Upgraded `ThinkingBlock` to display live elapsed thinking timers and post-response telemetry (`Thought Process · tokens · duration · effort`).
+- **Interactive Context & Token Inspector**: Made the chat context ring clickable (opening an interactive Inspector popover) and added a dedicated **Context** tab in the Configuration Pane featuring a hoverable segmented stacked bar (*System Prompt*, *Tool Schemas*, *User*, *Assistant*, *Tool Outputs*, *Draft*, *Reserved Output*), `70%`/`90%` and local effective-context markers, Top Context Consumers with click-to-scroll message highlighting, an interactive per-turn SVG chart (*Tokens* & *Speed/TTFT*), cumulative session statistics (with cloud API cost estimates), live streaming token/speed indicators, and a local VRAM / KV-cache fit indicator.
+- **Direct Context Management Actions**: Added one-click *Prune bulky tool outputs*, *Compact Chat* (in-place summarization of older turns), and *New w/ Summary* (continue in a fresh session pre-seeded with a handoff summary).
+
+### Changed
+- **Decoupled Context Window & Max Output Tokens**: Split *Context Window (`num_ctx`)* and *Max Output Tokens (`max_tokens` / `num_predict`)* into independent controls so large context windows (e.g., `128k`–`256k`) no longer inflate or violate per-reply output limits.
+
 ## [0.26.0] - 2026-12-02
 
 ### Added

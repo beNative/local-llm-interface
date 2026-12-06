@@ -126,6 +126,8 @@ const MarkdownContent = React.memo<{
 
 export interface ChatMessageItemProps {
   msg: ChatMessage;
+  messageDomId?: string;
+  isHighlighted?: boolean;
   markdownComponents: Components;
   theme: Theme;
   isResponding: boolean;
@@ -135,6 +137,8 @@ export interface ChatMessageItemProps {
 
 export const MemoizedChatMessage = React.memo<ChatMessageItemProps>(({
   msg,
+  messageDomId,
+  isHighlighted,
   markdownComponents,
   theme,
   isResponding,
@@ -171,7 +175,8 @@ export const MemoizedChatMessage = React.memo<ChatMessageItemProps>(({
 
   return (
     <div
-      className={`flex items-start gap-4 group ${msg.role === 'user' ? 'justify-end' : ''}`}
+      data-message-id={messageDomId}
+      className={`flex items-start gap-4 group rounded-2xl transition-all duration-500 ${msg.role === 'user' ? 'justify-end' : ''} ${isHighlighted ? 'ring-2 ring-[--accent-chat] ring-offset-2 ring-offset-[--bg-primary]' : ''}`}
       style={{ contentVisibility: 'auto', containIntrinsicSize: '1px 220px' } as React.CSSProperties}
     >
       {msg.role === 'assistant' && (
@@ -202,6 +207,9 @@ export const MemoizedChatMessage = React.memo<ChatMessageItemProps>(({
                   isThinkingActive={isThinkingActive}
                   theme={theme}
                   markdownComponents={markdownComponents}
+                  thinkingDuration={msg.metadata?.thinkingDuration}
+                  thinkingTokens={msg.metadata?.thinkingTokens}
+                  thinkingEffort={msg.metadata?.thinkingEffort}
                 />
               )}
               {content && (

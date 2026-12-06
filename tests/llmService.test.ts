@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamChatCompletion, type StreamChunk } from '../services/llmService';
+import {
+  buildGeminiGenerateConfig,
+  buildOpenAIRequestOptions,
+  streamChatCompletion,
+  type StreamChunk,
+} from '../services/llmService';
 import type { ChatMessageMetadata, LLMProviderConfig } from '../types';
 
 const createSseStream = (chunks: string[]): ReadableStream<Uint8Array> => {
@@ -118,5 +123,122 @@ describe('llmService streamChatCompletion', () => {
         },
       ],
     });
+  });
+});
+
+describe('generation config payload builders', () => {
+  it('decouples maxContext from max_tokens and maps advanced sampling + Ollama options', () => {
+    const ollamaProvider: LLMProviderConfig = {
+      id: 'custom_ollama',
+      name: 'Remote Ollama',
+      baseUrl: 'http://192.168.1.20:11434/v1',
+      type: 'openai-compatible',
+      engine: 'ollama',
+      isCustom: true,
+    };
+
+    const optsWithoutMaxTokens = buildOpenAIRequestOptions(ollamaProvider, {
+      maxContext: 131072,
+      minP: 0.05,
+      repeatPenalty: 1.15,
+      frequencyPenalty: 0.2,
+      presencePenalty: 0.1,
+      seed: 42,
+      stopSequences: ['###', '  '],
+      keepAlive: '30m',
+      jsonMode: true,
+    });
+
+    expect(optsWithoutMaxTokens.max_tokens).toBeUndefined();
+    expect(optsWithoutMaxTokens.min_p).toBe(0.05);
+    expect(optsWithoutMaxTokens.repeat_penalty).toBe(1.15);
+    expect(optsWithoutMaxTokens.frequency_penalty).toBe(0.2);
+    expect(optsWithoutMaxTokens.presence_penalty).toBe(0.1);
+    expect(optsWithoutMaxTokens.seed).toBe(42);
+    expect(optsWithoutMaxTokens.stop).toEqual(['###']);
+    expect(optsWithoutMaxTokens.response_format).toEqual({ type: 'json_object' });
+    expect(optsWithoutMaxTokens.keep_alive).toBe('30m');
+    expect(optsWithoutMaxTokens.options).toEqual({
+      num_ctx: 131072,
+      min_p: 0.05,
+      repeat_penalty: 1.15,
+      seed: 42,
+    });
+  });
+
+  it('maps advanced sampling fields cleanly into Gemini GenerateContentConfig', () => {
+    const geminiConfig = buildGeminiGenerateConfig({
+      temperature: 0.4,
+      topP: 0.9,
+      topK: 32,
+      maxTokens: 4096,
+      presencePenalty: 0.3,
+      frequencyPenalty: 0.2,
+      seed: 123,
+      stopSequences: ['STOP'],
+      jsonMode: true,
+    });
+
+    expect(geminiConfig).toMatchObject({
+      temperature: 0.4,
+      topP: 0.9,
+      topK: 32,
+      maxOutputTokens: 4096,
+      presencePenalty: 0.3,
+      frequencyPenalty: 0.2,
+      seed: 123,
+      stopSequences: ['STOP'],
+      responseMimeType: 'application/json',
+    });
+  });
+
+  it('maps Thinking Effort levels across OpenAI, Ollama, gpt-oss, and Gemini', () => {
+    const openaiProvider: LLMProviderConfig = {
+      id: 'openai',
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      type: 'openai-compatible',
+      engine: 'openai',
+      apiKeyName: 'OPENAI_API_KEY',
+      isCustom: false,
+    };
+    const ollamaProvider: LLMProviderConfig = {
+      id: 'ollama',
+      name: 'Ollama',
+      baseUrl: 'http://localhost:11434/v1',
+      type: 'openai-compatible',
+      engine: 'ollama',
+      isCustom: false,
+    };
+
+    const openaiHigh = buildOpenAIRequestOptions(openaiProvider, { thinkingEffort: 'high' }, true, 'o3-mini');
+    expect(openaiHigh.reasoning_effort).toBe('high');
+    expect(openaiHigh.think).toBeUndefined();
+
+    const openaiMax = buildOpenAIRequestOptions(openaiProvider, { thinkingEffort: 'max' }, true, 'o3');
+    expect(openaiMax.reasoning_effort).toBe('high');
+    expect(openaiMax.thinking_budget).toBe(32768);
+
+    const ollamaOff = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'off' }, true, 'qwen3:32b');
+    expect(ollamaOff.think).toBe(false);
+    expect(ollamaOff.thinking).toBe(false);
+    expect(ollamaOff.reasoning_effort).toBe('none');
+
+    const ollamaQwenMed = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'medium' }, true, 'qwen3:32b');
+    expect(ollamaQwenMed.think).toBe(true);
+    expect(ollamaQwenMed.reasoning_effort).toBe('medium');
+
+    const ollamaGptOssMed = buildOpenAIRequestOptions(ollamaProvider, { thinkingEffort: 'medium' }, true, 'gpt-oss:20b');
+    expect(ollamaGptOssMed.think).toBe('medium');
+    expect(ollamaGptOssMed.reasoning_effort).toBe('medium');
+
+    const geminiLow = buildGeminiGenerateConfig({ thinkingEffort: 'low' });
+    expect(geminiLow.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 1024 });
+
+    const geminiCustom = buildGeminiGenerateConfig({ thinkingEffort: 'high', thinkingBudget: 12000 });
+    expect(geminiCustom.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 12000 });
+
+    const geminiOff = buildGeminiGenerateConfig({ thinkingEffort: 'off' });
+    expect(geminiOff.thinkingConfig).toEqual({ thinkingBudget: 0 });
   });
 });

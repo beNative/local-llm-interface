@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import type { Config, Model, ChatMessage, Theme, CodeProject, ChatSession, ChatSessionSummary, ChatMessageContentPart, PredefinedPrompt, ChatMessageMetadata, SystemPrompt, FileSystemEntry, GenerationConfig, LLMProviderConfig, Tool, ToolCall, AssistantToolCallMessage, ToolResponseMessage, StandardChatMessage, ChatMessageContentPartText, ShortcutActionId, ShortcutSettings } from './types';
+import type { Config, Model, ChatMessage, Theme, CodeProject, ChatSession, ChatSessionSummary, ChatMessageContentPart, PredefinedPrompt, ChatMessageMetadata, SystemPrompt, FileSystemEntry, GenerationConfig, LiveStreamMetrics, LLMProviderConfig, Tool, ToolCall, AssistantToolCallMessage, ToolResponseMessage, StandardChatMessage, ChatMessageContentPartText, ShortcutActionId, ShortcutSettings } from './types';
 import { APP_NAME, DEFAULT_PROVIDERS, DEFAULT_SYSTEM_PROMPT, SESSION_NAME_PROMPT } from './constants';
 import { fetchModels, streamChatCompletion, LLMServiceError, generateTextCompletion, StreamChunk } from './services/llmService';
 import { logger } from './services/logger';
@@ -43,11 +43,14 @@ import { useAutomationRegistration } from './hooks/useAutomationRegistration';
 import type { AutomationTarget } from './services/instrumentation/types';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useWindowState } from './hooks/useWindowState';
+import { useSystemStats } from './hooks/useSystemStats';
 import { useStreamingDrafts } from './hooks/useStreamingDrafts';
 import { useSidebarResize, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from './hooks/useSidebarResize';
 import GlobalErrorBoundary from './components/GlobalErrorBoundary';
 import { generateMessageId } from './utils/messageId';
 import { getToolsForSession } from './services/toolDefinitions';
+import { extractMessagePlainText, pruneToolOutputsInMessages } from './utils/contextAnalytics';
+import { parseThoughtAndContent } from './utils/thoughtParser';
 
 const MAX_CACHED_SESSIONS = 8;
 
@@ -59,6 +62,8 @@ const AppContent: React.FC = () => {
 
   const [view, setView] = useState<View>('chat');
   const [isResponding, setIsResponding] = useState<boolean>(false);
+  const [isCompacting, setIsCompacting] = useState<boolean>(false);
+  const [liveStreamMetrics, setLiveStreamMetrics] = useState<LiveStreamMetrics | null>(null);
   const [retrievalStatus, setRetrievalStatus] = useState<'idle' | 'retrieving'>('idle');
   const [isElectron, setIsElectron] = useState(false);
   const [isLogPanelVisible, setIsLogPanelVisible] = useState(false);
@@ -88,6 +93,7 @@ const AppContent: React.FC = () => {
   const { addToast } = useToast();
   useAppUpdater(isElectron);
   const isMaximized = useWindowState(isElectron);
+  const systemStats = useSystemStats(isElectron);
   const instrumentationApi = useInstrumentation();
   const { log: instrumentationLog, performance: performanceMonitor, hooks: hookRegistry } = instrumentationApi;
   const instrumentationStateRef = useRef({
@@ -1046,13 +1052,12 @@ const AppContent: React.FC = () => {
         messages: [{ role: 'system', content: DEFAULT_SYSTEM_PROMPT }],
         systemPromptId: null,
         generationConfig: {
+            ...savedConfig,
             temperature: savedConfig?.temperature ?? 0.8,
             topK: savedConfig?.topK ?? 40,
             topP: savedConfig?.topP ?? 0.9,
-            maxTokens: savedConfig?.maxTokens ?? modelContextLen,
             maxContext: savedConfig?.maxContext ?? modelContextLen,
-            enableThinking: savedConfig?.enableThinking,
-            thinkingBudget: savedConfig?.thinkingBudget,
+            maxTokens: savedConfig?.maxTokens,
         },
         projectId: null,
         agentToolsEnabled: true,
@@ -1084,13 +1089,12 @@ const AppContent: React.FC = () => {
         messages: [{ role: 'system', content: DEFAULT_SYSTEM_PROMPT }],
         systemPromptId: null,
         generationConfig: {
+            ...savedConfig,
             temperature: savedConfig?.temperature ?? 0.8,
             topK: savedConfig?.topK ?? 40,
             topP: savedConfig?.topP ?? 0.9,
-            maxTokens: savedConfig?.maxTokens ?? modelContextLen,
             maxContext: savedConfig?.maxContext ?? modelContextLen,
-            enableThinking: savedConfig?.enableThinking,
-            thinkingBudget: savedConfig?.thinkingBudget,
+            maxTokens: savedConfig?.maxTokens,
         },
         projectId: project.id,
         agentToolsEnabled: true,
@@ -1143,6 +1147,55 @@ const AppContent: React.FC = () => {
     applySessionUpdate(updatedSession, true);
   }, [config, applySessionUpdate]);
 
+  const handleSetSessionSystemPromptContent = useCallback((newContent: string) => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession) return;
+
+    const newMessages = [...currentSession.messages];
+    const systemMessageIndex = newMessages.findIndex(m => m.role === 'system');
+    if (systemMessageIndex > -1) {
+      newMessages[systemMessageIndex] = { id: newMessages[systemMessageIndex].id, role: 'system', content: newContent };
+    } else {
+      newMessages.unshift({ role: 'system', content: newContent });
+    }
+
+    applySessionUpdate({ ...currentSession, messages: newMessages }, false);
+  }, [applySessionUpdate]);
+
+  const handleCreateSystemPrompt = useCallback((title: string, content: string) => {
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (!trimmedTitle || !trimmedContent) return;
+
+    const newPrompt: SystemPrompt = {
+      id: `sys_${Date.now()}`,
+      title: trimmedTitle,
+      content: trimmedContent,
+    };
+
+    setConfig(c => {
+      if (!c) return null;
+      return {
+        ...c,
+        systemPrompts: [...(c.systemPrompts || []), newPrompt],
+      };
+    });
+
+    const currentSession = activeSessionRef.current;
+    if (currentSession) {
+      const newMessages = [...currentSession.messages];
+      const sysIdx = newMessages.findIndex(m => m.role === 'system');
+      if (sysIdx > -1) {
+        newMessages[sysIdx] = { id: newMessages[sysIdx].id, role: 'system', content: trimmedContent };
+      } else {
+        newMessages.unshift({ role: 'system', content: trimmedContent });
+      }
+      applySessionUpdate({ ...currentSession, systemPromptId: newPrompt.id, messages: newMessages }, true);
+    }
+
+    addToast({ type: 'success', message: `Saved persona "${trimmedTitle}".`, duration: 3000 });
+  }, [applySessionUpdate, addToast]);
+
   const handleSetSessionGenerationConfig = useCallback((generationConfig: GenerationConfig) => {
     const currentSession = activeSessionRef.current;
     if (!currentSession) return;
@@ -1168,6 +1221,156 @@ const AppContent: React.FC = () => {
     if (!currentSession) return;
     applySessionUpdate({ ...currentSession, agentToolsEnabled: enabled }, true);
   }, [applySessionUpdate]);
+
+  const handlePruneToolOutputs = useCallback(() => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession) return;
+    const { nextMessages, prunedCount, savedTokens } = pruneToolOutputsInMessages(currentSession.messages);
+    if (prunedCount === 0) {
+      addToast({ type: 'info', message: 'No bulky tool outputs to prune.', duration: 2500 });
+      return;
+    }
+    applySessionUpdate({ ...currentSession, messages: nextMessages }, true);
+    addToast({
+      type: 'success',
+      message: `Pruned ${prunedCount} tool output(s), freeing ~${savedTokens.toLocaleString()} tokens.`,
+      duration: 3500,
+    });
+  }, [applySessionUpdate, addToast]);
+
+  const handleCompactChat = useCallback(async () => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || !config || isCompacting || isResponding) return;
+    const providerForSession = config.providers?.find(p => p.id === currentSession.providerId);
+    if (!providerForSession) return;
+
+    const systemMsg = currentSession.messages.find(m => m.role === 'system');
+    const nonSystem = currentSession.messages.filter(m => m.role !== 'system');
+    const keepRecentCount = 4;
+    if (nonSystem.length <= keepRecentCount) {
+      addToast({ type: 'info', message: 'Conversation is already compact.', duration: 2500 });
+      return;
+    }
+
+    const toSummarize = nonSystem.slice(0, nonSystem.length - keepRecentCount);
+    const recentTail = nonSystem.slice(nonSystem.length - keepRecentCount);
+    const transcript = toSummarize
+      .map(m => `[${m.role.toUpperCase()}]: ${extractMessagePlainText(m).slice(0, 2000)}`)
+      .join('\n\n');
+
+    setIsCompacting(true);
+    try {
+      const summaryPrompt: ChatMessage[] = [
+        {
+          role: 'system',
+          content: 'Summarize the following conversation history concisely, preserving key technical decisions, file paths, code details, constraints, and unresolved questions so the assistant can continue seamlessly.',
+        },
+        { role: 'user', content: transcript },
+      ];
+      const summary = await generateTextCompletion(
+        providerForSession,
+        config.apiKeys,
+        currentSession.modelId,
+        summaryPrompt,
+        { temperature: 0.2, maxTokens: 1024 },
+      );
+
+      const summaryMessage: StandardChatMessage = {
+        id: generateMessageId(),
+        role: 'assistant',
+        content: `**[Compacted Context Summary]**\n\n${summary.trim()}`,
+      };
+      const compactedMessages: ChatMessage[] = [
+        ...(systemMsg ? [systemMsg] : []),
+        summaryMessage,
+        ...recentTail,
+      ];
+      applySessionUpdate({ ...currentSession, messages: compactedMessages }, true);
+      addToast({
+        type: 'success',
+        message: `Compacted ${toSummarize.length} older messages into a concise summary.`,
+        duration: 3500,
+      });
+    } catch (e) {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      logger.error(`Failed to compact conversation: ${errMsg}`);
+      addToast({ type: 'error', message: `Failed to compact chat: ${errMsg}`, duration: 4000 });
+    } finally {
+      setIsCompacting(false);
+    }
+  }, [config, isCompacting, isResponding, applySessionUpdate, addToast]);
+
+  const handleStartFreshWithSummary = useCallback(async () => {
+    const currentSession = activeSessionRef.current;
+    if (!currentSession || !config || isCompacting || isResponding) return;
+    const providerForSession = config.providers?.find(p => p.id === currentSession.providerId);
+    if (!providerForSession) return;
+
+    const systemMsg = currentSession.messages.find(m => m.role === 'system');
+    const nonSystem = currentSession.messages.filter(m => m.role !== 'system');
+    if (nonSystem.length === 0) return;
+
+    const transcript = nonSystem
+      .map(m => `[${m.role.toUpperCase()}]: ${extractMessagePlainText(m).slice(0, 2000)}`)
+      .join('\n\n');
+
+    setIsCompacting(true);
+    try {
+      const summaryPrompt: ChatMessage[] = [
+        {
+          role: 'system',
+          content: 'Create a thorough handoff summary of this conversation so a fresh chat session can continue immediately without losing context, goals, key code/file paths, or decisions.',
+        },
+        { role: 'user', content: transcript },
+      ];
+      const summary = await generateTextCompletion(
+        providerForSession,
+        config.apiKeys,
+        currentSession.modelId,
+        summaryPrompt,
+        { temperature: 0.2, maxTokens: 1536 },
+      );
+
+      const now = Date.now();
+      const freshSession: ChatSession = {
+        id: `session_${now}`,
+        name: `${currentSession.name} (Continued)`,
+        modelId: currentSession.modelId,
+        providerId: currentSession.providerId,
+        projectId: currentSession.projectId,
+        agentToolsEnabled: currentSession.agentToolsEnabled,
+        systemPromptId: currentSession.systemPromptId,
+        generationConfig: currentSession.generationConfig ? { ...currentSession.generationConfig } : undefined,
+        messages: [
+          ...(systemMsg ? [systemMsg] : [{ role: 'system' as const, content: DEFAULT_SYSTEM_PROMPT }]),
+          {
+            id: generateMessageId(),
+            role: 'assistant',
+            content: `**[Continued from "${currentSession.name}"]**\n\n${summary.trim()}`,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      cacheSession(freshSession);
+      setActiveSession(freshSession);
+      setSessionSummaries(prev => [toSessionSummary(freshSession), ...prev]);
+      void saveSessionToStore(freshSession);
+      setConfig(c => (c ? { ...c, activeSessionId: freshSession.id } : null));
+      addToast({
+        type: 'success',
+        message: `Started fresh session with context summary.`,
+        duration: 3500,
+      });
+    } catch (e) {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      logger.error(`Failed to start fresh session with summary: ${errMsg}`);
+      addToast({ type: 'error', message: `Failed to summarize session: ${errMsg}`, duration: 4000 });
+    } finally {
+      setIsCompacting(false);
+    }
+  }, [config, isCompacting, isResponding, cacheSession, addToast]);
 
   const executeToolCall = async (toolCall: ToolCall, project: CodeProject | null): Promise<any> => {
       const { name, arguments: argsStr } = toolCall.function;
@@ -1260,19 +1463,61 @@ const AppContent: React.FC = () => {
 
       let accumulatedContent = '';
       let accumulatedToolCalls: ToolCall[] = [];
+      const streamStartedAt = Date.now();
+      let firstChunkAt: number | null = null;
+      let thinkingStartedAt: number | null = null;
+      let thinkingEndedAt: number | null = null;
+      let lastMetricsUpdateAt = 0;
+
+      setLiveStreamMetrics({
+          startedAt: streamStartedAt,
+          firstTokenAt: null,
+          thinkingStartedAt: null,
+          thinkingEndedAt: null,
+          generatedTokens: 0,
+          thinkingTokens: 0,
+          tokensPerSec: 0,
+          isThinking: false,
+      });
 
       await streamChatCompletion(
           providerForSession, config.apiKeys, session.modelId, finalMessages, tools.length > 0 ? tools : undefined, controller.signal,
           (chunk) => { // onChunk
               if (chunk.type === 'content') {
+                  const now = Date.now();
+                  if (firstChunkAt === null) firstChunkAt = now;
                   accumulatedContent += chunk.text;
                   appendStreamingDraft(sessionId, chunk.text);
+
+                  if (now - lastMetricsUpdateAt >= 120) {
+                      lastMetricsUpdateAt = now;
+                      const parsed = parseThoughtAndContent(accumulatedContent);
+                      if (parsed.isThinkingActive && thinkingStartedAt === null) {
+                          thinkingStartedAt = now;
+                      } else if (!parsed.isThinkingActive && thinkingStartedAt !== null && thinkingEndedAt === null) {
+                          thinkingEndedAt = now;
+                      }
+                      const generatedTokens = Math.ceil(accumulatedContent.length / 3.5);
+                      const thinkingTokens = parsed.thought ? Math.ceil(parsed.thought.length / 3.5) : 0;
+                      const genElapsedSec = Math.max(0.05, (now - firstChunkAt) / 1000);
+                      setLiveStreamMetrics({
+                          startedAt: streamStartedAt,
+                          firstTokenAt: firstChunkAt,
+                          thinkingStartedAt,
+                          thinkingEndedAt,
+                          generatedTokens,
+                          thinkingTokens,
+                          tokensPerSec: generatedTokens / genElapsedSec,
+                          isThinking: parsed.isThinkingActive,
+                      });
+                  }
               } else if (chunk.type === 'tool_calls') {
                   accumulatedToolCalls.push(...chunk.tool_calls);
               }
           },
           (err) => { // onError
              clearStreamingDraft(sessionId);
+             setLiveStreamMetrics(null);
              const errorMsg: StandardChatMessage = { id: generateMessageId(), role: 'assistant', content: `Sorry, an error occurred: ${err.message}` };
              updateSessionMessages(sessionId, [...messages, errorMsg], true);
              setIsResponding(false);
@@ -1280,6 +1525,7 @@ const AppContent: React.FC = () => {
           (metadata) => { // onDone
               flushStreamingDraftBuffer(sessionId);
               clearStreamingDraft(sessionId);
+              setLiveStreamMetrics(null);
               let lastMsg: ChatMessage;
 
               if (accumulatedToolCalls.length > 0) {
@@ -1591,12 +1837,21 @@ const AppContent: React.FC = () => {
                         onSelectModel={handleSelectModel}
                         predefinedPrompts={config.predefinedPrompts || []}
                         systemPrompts={config.systemPrompts || []}
+                        savedModelDefaultConfig={config.modelConfigs?.[activeSession.modelId]}
                         onSetSessionSystemPrompt={handleSetSessionSystemPrompt}
+                        onSetSessionSystemPromptContent={handleSetSessionSystemPromptContent}
+                        onCreateSystemPrompt={handleCreateSystemPrompt}
                         onSetSessionGenerationConfig={handleSetSessionGenerationConfig}
                         onSetSessionAgentToolsEnabled={handleSetSessionAgentToolsEnabled}
                         onRunCodeSnippet={handleRunCodeSnippet}
                         onRegisterInputFocusHandler={registerChatInputFocusHandler}
                         onSaveModelDefaultConfig={handleSaveModelDefaultConfig}
+                        systemStats={systemStats}
+                        liveStreamMetrics={liveStreamMetrics}
+                        isCompacting={isCompacting}
+                        onPruneToolOutputs={handlePruneToolOutputs}
+                        onCompactChat={handleCompactChat}
+                        onStartFreshWithSummary={handleStartFreshWithSummary}
                     />
                 );
              }
@@ -1742,6 +1997,7 @@ const AppContent: React.FC = () => {
               {isElectron && config && (
                   <StatusBar
                       isElectron={isElectron}
+                      systemStats={systemStats}
                       connectionStatus={connectionStatus}
                       statusText={statusText}
                       providers={providers}
