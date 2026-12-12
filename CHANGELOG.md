@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.28.0] - 2026-12-12
+
+### Added
+- **Collapsible Chat Sessions Sidebar**: Added the ability to collapse and expand the left chat sessions panel (`SessionSidebar`) smoothly with width/opacity transitions and keyboard-focus isolation while collapsed.
+- **Title Bar, Sidebar Header & Command Palette Controls**: Added a dedicated collapse button to the top of `SessionSidebar`, a left-side sidebar toggle button to `TitleBar` (and the browser fallback header) in chat view, new `panelLeftClose`/`panelLeftOpen` icons across default and Lucide icon sets, and a *Collapse/Expand Chat Sidebar* action in the Command Palette.
+- **Customizable Keyboard Shortcut & Persistent Layout**: Added the `toggleChatSidebar` keyboard shortcut (`Ctrl+B` / `Cmd+B`, customizable in Settings → Keyboard Shortcuts) and persisted both the sidebar's collapsed state (`local_llm_session_sidebar_collapsed`) and resized width (`local_llm_session_sidebar_width`) in `localStorage`.
+
 ## [0.27.0] - 2026-12-06
 
 ### Added
