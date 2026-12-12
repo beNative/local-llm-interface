@@ -38,6 +38,8 @@ interface CommandPaletteProps {
     onOpenFile: (file: { path: string; name: string }) => void;
     anchorRect: DOMRect | null;
     onShowKeyboardShortcuts: () => void;
+    isSessionSidebarCollapsed?: boolean;
+    onToggleSessionSidebar?: () => void;
 }
 
 const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -49,6 +51,8 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectSession,
     onOpenFile,
     onShowKeyboardShortcuts,
+    isSessionSidebarCollapsed = false,
+    onToggleSessionSidebar,
 }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const [cachedFiles, setCachedFiles] = useState<CachedProjectFileEntry[]>(() => projectFileIndexCache?.entries ?? []);
@@ -120,6 +124,16 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({
             { type: 'view', id: 'view_settings', name: 'Go to Settings', icon: <Icon name="settings" className="w-4 h-4"/>, action: () => onNavigate('settings') },
             { type: 'view', id: 'view_settings_shortcuts', name: 'Open Keyboard Shortcuts', description: 'Customize keyboard shortcuts', icon: <Icon name="terminal" className="w-4 h-4"/>, action: () => onShowKeyboardShortcuts() },
             { type: 'view', id: 'view_info', name: 'Go to Info', icon: <Icon name="info" className="w-4 h-4"/>, action: () => onNavigate('info') },
+            ...(onToggleSessionSidebar
+                ? [{
+                    type: 'view' as const,
+                    id: 'toggle_chat_sidebar',
+                    name: isSessionSidebarCollapsed ? 'Expand Chat Sidebar' : 'Collapse Chat Sidebar',
+                    description: 'Show or hide the left chat sessions panel',
+                    icon: <Icon name={isSessionSidebarCollapsed ? 'panelLeftOpen' : 'panelLeftClose'} className="w-4 h-4"/>,
+                    action: () => onToggleSessionSidebar(),
+                }]
+                : []),
         ];
 
         const sessionCommands: Command[] = sessions.map(s => {
@@ -145,7 +159,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({
         }));
 
         return [...baseCommands, ...sessionCommands, ...fileCommands];
-    }, [sessions, cachedFiles, onNavigate, onSelectSession, onOpenFile, onShowKeyboardShortcuts]);
+    }, [sessions, cachedFiles, onNavigate, onSelectSession, onOpenFile, onShowKeyboardShortcuts, isSessionSidebarCollapsed, onToggleSessionSidebar]);
 
     const filteredCommands = useMemo(() => {
         if (!searchTerm) return commands;

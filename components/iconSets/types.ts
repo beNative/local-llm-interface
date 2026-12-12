@@ -35,6 +35,8 @@ export type IconName =
   | 'model'
   | 'moon'
   | 'palette'
+  | 'panelLeftClose'
+  | 'panelLeftOpen'
   | 'paperclip'
   | 'play'
   | 'plus'

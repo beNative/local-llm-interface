@@ -37,7 +37,7 @@ import { ToastProvider, ToastContainer } from './components/ToastProvider';
 import { useToast } from './hooks/useToast';
 import TitleBar from './components/TitleBar';
 import { useTooltipTrigger } from './hooks/useTooltipTrigger';
-import { allowsTypingContext, ensureShortcutSettings, eventToShortcut, getDefaultShortcutSettings, getEffectiveShortcut, getGlobalShortcutRegistrations, SHORTCUT_DEFINITION_MAP, SHORTCUT_DEFINITIONS } from './shortcuts';
+import { allowsTypingContext, ensureShortcutSettings, eventToShortcut, formatShortcut, getDefaultShortcutSettings, getEffectiveShortcut, getGlobalShortcutRegistrations, SHORTCUT_DEFINITION_MAP, SHORTCUT_DEFINITIONS } from './shortcuts';
 import { useInstrumentation } from './hooks/useInstrumentation';
 import { useAutomationRegistration } from './hooks/useAutomationRegistration';
 import type { AutomationTarget } from './services/instrumentation/types';
@@ -54,6 +54,7 @@ import { normalizeCodeLanguage } from './utils/codeRunnerUtils';
 import { parseThoughtAndContent } from './utils/thoughtParser';
 
 const MAX_CACHED_SESSIONS = 8;
+const SESSION_SIDEBAR_COLLAPSED_STORAGE_KEY = 'local_llm_session_sidebar_collapsed';
 
 const AppContent: React.FC = () => {
   const [config, setConfig] = useState<Config | null>(null);
@@ -68,6 +69,13 @@ const AppContent: React.FC = () => {
   const [retrievalStatus, setRetrievalStatus] = useState<'idle' | 'retrieving'>('idle');
   const [isElectron, setIsElectron] = useState(false);
   const [isLogPanelVisible, setIsLogPanelVisible] = useState(false);
+  const [isSessionSidebarCollapsed, setIsSessionSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SESSION_SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [prefilledInput, setPrefilledInput] = useState('');
   const [runOutput, setRunOutput] = useState<{ title: string; stdout: string; stderr: string; } | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
@@ -109,7 +117,7 @@ const AppContent: React.FC = () => {
 
   const toggleLogsTooltip = useTooltipTrigger('Toggle the application logs panel for debugging');
   const mainSidebarRef = useRef<HTMLDivElement>(null);
-  const { sidebarWidth, handleResizeMouseDown, handleResizeKeyDown } = useSidebarResize(mainSidebarRef, 205);
+  const { sidebarWidth, isResizing: isResizingSidebar, handleResizeMouseDown, handleResizeKeyDown } = useSidebarResize(mainSidebarRef, 205);
   const {
     streamingDrafts,
     appendStreamingDraft,
@@ -125,6 +133,7 @@ const AppContent: React.FC = () => {
   const instrumentationStateRef = useRef({
     view: 'chat' as View,
     isLogPanelVisible: false,
+    isSessionSidebarCollapsed: false,
     isCommandPaletteOpen: false,
     isResponding: false,
     activeSessionId: undefined as string | undefined,
@@ -261,19 +270,36 @@ const AppContent: React.FC = () => {
     });
     return map;
   }, [shortcutSettings]);
+  const toggleSidebarShortcutLabel = useMemo(() => {
+    const key = getEffectiveShortcut(shortcutSettings, 'toggleChatSidebar', 'app');
+    return key ? formatShortcut(key) : null;
+  }, [shortcutSettings]);
+  const sidebarActionLabel = isSessionSidebarCollapsed ? 'Expand chat sidebar' : 'Collapse chat sidebar';
+  const toggleSidebarTooltip = useTooltipTrigger(
+    toggleSidebarShortcutLabel ? `${sidebarActionLabel} (${toggleSidebarShortcutLabel})` : sidebarActionLabel,
+  );
   const globalRegistrations = useMemo(() => getGlobalShortcutRegistrations(shortcutSettings), [shortcutSettings]);
   const globalRegistrationSignatureRef = useRef('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_SIDEBAR_COLLAPSED_STORAGE_KEY, String(isSessionSidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [isSessionSidebarCollapsed]);
 
   useEffect(() => {
     instrumentationStateRef.current = {
       view,
       isLogPanelVisible,
+      isSessionSidebarCollapsed,
       isCommandPaletteOpen,
       isResponding,
       activeSessionId,
       modelsLoaded: models.length,
     };
-  }, [view, isLogPanelVisible, isCommandPaletteOpen, isResponding, activeSessionId, models.length]);
+  }, [view, isLogPanelVisible, isSessionSidebarCollapsed, isCommandPaletteOpen, isResponding, activeSessionId, models.length]);
 
   useEffect(() => {
     instrumentationLog('info', 'Primary view changed', { view });
@@ -311,10 +337,24 @@ const AppContent: React.FC = () => {
       },
     });
 
+    const toggleSidebarHookId = hookRegistry.register<void, boolean>({
+      id: 'app:toggle-session-sidebar',
+      description: 'Collapses or expands the left chat sessions sidebar.',
+      handler: () => {
+        let nextCollapsed = false;
+        setIsSessionSidebarCollapsed(prev => {
+          nextCollapsed = !prev;
+          return nextCollapsed;
+        });
+        return nextCollapsed;
+      },
+    });
+
     return () => {
       hookRegistry.unregister(viewHookId);
       hookRegistry.unregister(snapshotHookId);
       hookRegistry.unregister(toggleLogsHookId);
+      hookRegistry.unregister(toggleSidebarHookId);
     };
   }, [hookRegistry]);
 
@@ -342,6 +382,19 @@ const AppContent: React.FC = () => {
     setView('chat');
   }, [instrumentationLog]);
 
+  const handleToggleSessionSidebar = useCallback(() => {
+    setIsSessionSidebarCollapsed(prev => !prev);
+  }, []);
+
+  const handleToggleSessionSidebarWithView = useCallback(() => {
+    if (view !== 'chat') {
+      setView('chat');
+      setIsSessionSidebarCollapsed(false);
+    } else {
+      setIsSessionSidebarCollapsed(prev => !prev);
+    }
+  }, [view]);
+
   const performShortcutAction = useCallback((actionId: ShortcutActionId) => {
     switch (actionId) {
       case 'toggleCommandPalette':
@@ -358,6 +411,9 @@ const AppContent: React.FC = () => {
       case 'focusChatInput':
         setView('chat');
         setTimeout(() => chatInputFocusHandlerRef.current?.(), 50);
+        break;
+      case 'toggleChatSidebar':
+        handleToggleSessionSidebarWithView();
         break;
       case 'toggleLogsPanel':
         setIsLogPanelVisible(prev => !prev);
@@ -380,7 +436,7 @@ const AppContent: React.FC = () => {
       default:
         break;
     }
-  }, [handleThemeToggle, handleNewChat, openSettings]);
+  }, [handleThemeToggle, handleNewChat, openSettings, handleToggleSessionSidebarWithView]);
 
   // Effect for one-time app initialization and loading lean settings + lightweight session index
   useEffect(() => {
@@ -2124,6 +2180,8 @@ const AppContent: React.FC = () => {
                 onOpenFile={handleOpenFileFromPalette}
                 anchorRect={paletteAnchorRect}
                 onShowKeyboardShortcuts={handleOpenKeyboardShortcuts}
+                isSessionSidebarCollapsed={isSessionSidebarCollapsed}
+                onToggleSessionSidebar={handleToggleSessionSidebarWithView}
               />}
               <AboutModal 
                 isOpen={isAboutModalOpen} 
@@ -2153,10 +2211,32 @@ const AppContent: React.FC = () => {
                     theme={config.theme || 'dark'}
                     onOpenCommandPalette={openCommandPalette}
                     isMaximized={isMaximized}
+                    isSessionSidebarCollapsed={isSessionSidebarCollapsed}
+                    onToggleSessionSidebar={handleToggleSessionSidebar}
+                    sidebarShortcutLabel={toggleSidebarShortcutLabel}
                 />
               ) : (
                 <header className="flex items-center justify-between p-[var(--space-2)] border-b border-[--border-primary] bg-[--bg-primary] sticky top-0 z-10 flex-shrink-0 h-10">
                    <div className="flex items-center gap-2 pl-2">
+                        {view === 'chat' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleSidebarTooltip.onMouseLeave?.();
+                              handleToggleSessionSidebar();
+                            }}
+                            className={`p-1.5 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[--border-focus] ${
+                              !isSessionSidebarCollapsed
+                                ? 'text-[--text-primary] bg-[--bg-hover]/70 hover:bg-[--bg-hover]'
+                                : 'text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover]'
+                            }`}
+                            aria-label={sidebarActionLabel}
+                            aria-expanded={!isSessionSidebarCollapsed}
+                            {...toggleSidebarTooltip}
+                          >
+                            <Icon name={isSessionSidebarCollapsed ? 'panelLeftOpen' : 'panelLeftClose'} className="w-4 h-4" />
+                          </button>
+                        )}
                         <span className="text-sm font-semibold tracking-tight">LOCAL LLM</span>
                    </div>
 
@@ -2180,33 +2260,45 @@ const AppContent: React.FC = () => {
               <main className="flex-1 flex overflow-hidden">
                 {view === 'chat' && (
                   <>
-                    <div style={{ width: `${sidebarWidth}px` }} className="flex-shrink-0 h-full">
-                      <SessionSidebar
-                        sessions={sessions}
-                        activeSessionId={activeSessionId || null}
-                        respondingSessionIds={respondingSessionIds}
-                        onNewChat={handleNewChat}
-                        onSelectSession={handleSelectSession}
-                        onDeleteSession={handleDeleteSession}
-                        onDeleteMultipleSessions={handleDeleteMultipleSessions}
-                        onGenerateSessionName={handleManualGenerateSessionName}
-                        onTogglePinSession={handleTogglePinSession}
-                        onUpdateSessionTags={handleUpdateSessionTags}
-                      />
-                    </div>
                     <div
-                      onMouseDown={handleResizeMouseDown}
-                      onKeyDown={handleResizeKeyDown}
-                      className="w-1.5 flex-shrink-0 cursor-col-resize bg-[--bg-tertiary] hover:bg-[--border-focus] transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[--border-focus]"
-                      aria-label="Resize sidebar"
-                      aria-orientation="vertical"
-                      aria-valuemin={SIDEBAR_MIN_WIDTH}
-                      aria-valuemax={SIDEBAR_MAX_WIDTH}
-                      aria-valuenow={sidebarWidth}
-                      aria-valuetext={`${sidebarWidth} pixels`}
-                      role="separator"
-                      tabIndex={0}
-                    ></div>
+                      style={{ width: isSessionSidebarCollapsed ? '0px' : `${sidebarWidth}px` }}
+                      aria-hidden={isSessionSidebarCollapsed}
+                      className={`flex-shrink-0 h-full overflow-hidden ${
+                        isResizingSidebar ? '' : 'transition-[width,opacity,visibility] duration-200 ease-in-out'
+                      } ${isSessionSidebarCollapsed ? 'opacity-0 invisible pointer-events-none' : 'opacity-100 visible'}`}
+                    >
+                      <div style={{ width: `${sidebarWidth}px` }} className="h-full">
+                        <SessionSidebar
+                          sessions={sessions}
+                          activeSessionId={activeSessionId || null}
+                          respondingSessionIds={respondingSessionIds}
+                          onNewChat={handleNewChat}
+                          onSelectSession={handleSelectSession}
+                          onDeleteSession={handleDeleteSession}
+                          onDeleteMultipleSessions={handleDeleteMultipleSessions}
+                          onGenerateSessionName={handleManualGenerateSessionName}
+                          onTogglePinSession={handleTogglePinSession}
+                          onUpdateSessionTags={handleUpdateSessionTags}
+                          onCollapse={handleToggleSessionSidebar}
+                          collapseShortcutLabel={toggleSidebarShortcutLabel}
+                        />
+                      </div>
+                    </div>
+                    {!isSessionSidebarCollapsed && (
+                      <div
+                        onMouseDown={handleResizeMouseDown}
+                        onKeyDown={handleResizeKeyDown}
+                        className="w-1.5 flex-shrink-0 cursor-col-resize bg-[--bg-tertiary] hover:bg-[--border-focus] transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[--border-focus]"
+                        aria-label="Resize sidebar"
+                        aria-orientation="vertical"
+                        aria-valuemin={SIDEBAR_MIN_WIDTH}
+                        aria-valuemax={SIDEBAR_MAX_WIDTH}
+                        aria-valuenow={sidebarWidth}
+                        aria-valuetext={`${sidebarWidth} pixels`}
+                        role="separator"
+                        tabIndex={0}
+                      ></div>
+                    )}
                   </>
                 )}
                 <div className="flex-1 overflow-hidden min-w-0">

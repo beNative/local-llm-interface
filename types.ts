@@ -99,6 +99,7 @@ export type ShortcutActionId =
   | 'toggleCommandPalette'
   | 'startNewChat'
   | 'focusChatInput'
+  | 'toggleChatSidebar'
   | 'toggleLogsPanel'
   | 'toggleTheme'
   | 'openSettings'

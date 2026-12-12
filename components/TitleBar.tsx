@@ -40,11 +40,29 @@ interface TitleBarProps {
     theme: Theme;
     onOpenCommandPalette: (rect: DOMRect) => void;
     isMaximized: boolean;
+    isSessionSidebarCollapsed?: boolean;
+    onToggleSessionSidebar?: () => void;
+    sidebarShortcutLabel?: string | null;
 }
 
-const TitleBar: React.FC<TitleBarProps> = ({ activeView, onNavigate, onToggleLogs, onToggleTheme, theme, onOpenCommandPalette, isMaximized }) => {
+const TitleBar: React.FC<TitleBarProps> = ({
+    activeView,
+    onNavigate,
+    onToggleLogs,
+    onToggleTheme,
+    theme,
+    onOpenCommandPalette,
+    isMaximized,
+    isSessionSidebarCollapsed = false,
+    onToggleSessionSidebar,
+    sidebarShortcutLabel,
+}) => {
     const searchBoxRef = useRef<HTMLDivElement>(null);
     const logsTooltip = useTooltipTrigger('Toggle logs panel');
+    const sidebarActionLabel = isSessionSidebarCollapsed ? 'Expand chat sidebar' : 'Collapse chat sidebar';
+    const sidebarTooltip = useTooltipTrigger(
+        sidebarShortcutLabel ? `${sidebarActionLabel} (${sidebarShortcutLabel})` : sidebarActionLabel,
+    );
 
     const handleMinimize = () => window.electronAPI?.minimizeWindow();
     const handleMaximize = () => isMaximized ? window.electronAPI?.unmaximizeWindow() : window.electronAPI?.maximizeWindow();
@@ -61,9 +79,29 @@ const TitleBar: React.FC<TitleBarProps> = ({ activeView, onNavigate, onToggleLog
             style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
             className="flex items-center justify-between h-9 bg-[--bg-primary]/90 backdrop-blur-sm border-b border-[--border-primary] flex-shrink-0"
         >
-            {/* Left side: App title or logo */}
-            <div className="flex items-center gap-2 pl-3">
-                 <span className="text-[11px] font-bold tracking-tight text-[--text-muted]/70 select-none">LOCAL LLM</span>
+            {/* Left side: Sidebar toggle (chat view) & App title */}
+            <div className="flex items-center gap-2 pl-2">
+                 {activeView === 'chat' && onToggleSessionSidebar && (
+                     <button
+                         type="button"
+                         onClick={() => {
+                             sidebarTooltip.onMouseLeave?.();
+                             onToggleSessionSidebar();
+                         }}
+                         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                         className={`p-1.5 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[--border-focus] ${
+                             !isSessionSidebarCollapsed
+                                 ? 'text-[--text-primary] bg-[--bg-hover]/70 hover:bg-[--bg-hover]'
+                                 : 'text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover]'
+                         }`}
+                         aria-label={sidebarActionLabel}
+                         aria-expanded={!isSessionSidebarCollapsed}
+                         {...sidebarTooltip}
+                     >
+                         <Icon name={isSessionSidebarCollapsed ? 'panelLeftOpen' : 'panelLeftClose'} className="w-4 h-4" />
+                     </button>
+                 )}
+                 <span className={`text-[11px] font-bold tracking-tight text-[--text-muted]/70 select-none ${activeView === 'chat' && onToggleSessionSidebar ? '' : 'pl-1'}`}>LOCAL LLM</span>
             </div>
 
             {/* Center: Search / Command Palette */}

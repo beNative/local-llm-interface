@@ -5,6 +5,7 @@ export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 600;
 const SIDEBAR_KEYBOARD_STEP = 16;
 const SIDEBAR_KEYBOARD_LARGE_STEP = 48;
+const SIDEBAR_WIDTH_STORAGE_KEY = 'local_llm_session_sidebar_width';
 
 const clampSidebarWidth = (value: number) =>
   Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(value)));
@@ -13,8 +14,30 @@ export function useSidebarResize(
   mainSidebarRef: React.RefObject<HTMLDivElement | null>,
   initialWidth = 205,
 ) {
-  const [sidebarWidth, setSidebarWidth] = useState(initialWidth);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const stored = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+      if (stored) {
+        const parsed = parseInt(stored, 10);
+        if (Number.isFinite(parsed)) {
+          return clampSidebarWidth(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return clampSidebarWidth(initialWidth);
+  });
+  const [isResizing, setIsResizing] = useState(false);
   const isResizingRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarWidth]);
 
   const handleResizeMouseMove = useCallback((e: MouseEvent) => {
     if (!isResizingRef.current) return;
@@ -25,6 +48,7 @@ export function useSidebarResize(
 
   const handleResizeMouseUp = useCallback(() => {
     isResizingRef.current = false;
+    setIsResizing(false);
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
     window.removeEventListener('mousemove', handleResizeMouseMove);
@@ -34,6 +58,7 @@ export function useSidebarResize(
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isResizingRef.current = true;
+    setIsResizing(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     window.addEventListener('mousemove', handleResizeMouseMove);
@@ -81,6 +106,7 @@ export function useSidebarResize(
 
   return {
     sidebarWidth,
+    isResizing,
     handleResizeMouseDown,
     handleResizeKeyDown,
   };

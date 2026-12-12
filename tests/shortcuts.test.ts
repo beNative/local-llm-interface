@@ -17,6 +17,7 @@ describe('shortcuts utilities', () => {
     const ensured = ensureShortcutSettings(partial as any);
     expect(ensured.toggleCommandPalette.app).toBe('Ctrl+P');
     expect(ensured.startNewChat.app).toBeTruthy();
+    expect(ensured.toggleChatSidebar.app).toMatch(/\+B$/);
     expect(ensured.openSettings.app).toBeTruthy();
   });
 

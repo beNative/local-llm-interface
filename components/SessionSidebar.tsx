@@ -15,6 +15,8 @@ interface SessionSidebarProps {
   onGenerateSessionName: (sessionId: string) => void;
   onTogglePinSession?: (sessionId: string) => void;
   onUpdateSessionTags?: (sessionId: string, tags: string[]) => void;
+  onCollapse?: () => void;
+  collapseShortcutLabel?: string | null;
 }
 
 const getSessionTime = (session: ChatSessionSummary) => {
@@ -32,6 +34,8 @@ const SessionSidebar: React.FC<SessionSidebarProps> = React.memo(({
   onGenerateSessionName,
   onTogglePinSession,
   onUpdateSessionTags,
+  onCollapse,
+  collapseShortcutLabel,
 }) => {
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -42,6 +46,9 @@ const SessionSidebar: React.FC<SessionSidebarProps> = React.memo(({
 
   const newChatTooltip = useTooltipTrigger('Start a new conversation');
   const multiSelectTooltip = useTooltipTrigger(isSelectMode ? 'Exit select mode' : 'Select multiple conversations');
+  const collapseTooltip = useTooltipTrigger(
+    collapseShortcutLabel ? `Collapse chat sidebar (${collapseShortcutLabel})` : 'Collapse chat sidebar',
+  );
   const generateNameTooltip = useTooltipTrigger('Generate name');
   const deleteSessionTooltip = useTooltipTrigger('Delete session');
   const navRef = useRef<HTMLElement>(null);
@@ -240,6 +247,25 @@ const SessionSidebar: React.FC<SessionSidebarProps> = React.memo(({
     <aside className="h-full bg-[--bg-sidebar]/80 backdrop-blur-md border-r border-[--border-primary]/70 flex flex-col select-none">
       {/* Top Action Header */}
       <div className="p-3 border-b border-[--border-primary]/40 flex-shrink-0 space-y-2">
+        {onCollapse && (
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-[--text-muted] pl-0.5">
+              Chats
+            </span>
+            <button
+              type="button"
+              {...collapseTooltip}
+              onClick={() => {
+                collapseTooltip.onMouseLeave?.();
+                onCollapse();
+              }}
+              aria-label="Collapse chat sidebar"
+              className="p-1 rounded-md text-[--text-muted] hover:text-[--text-primary] hover:bg-[--bg-hover] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[--border-focus]"
+            >
+              <Icon name="panelLeftClose" className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <button
             {...newChatTooltip}

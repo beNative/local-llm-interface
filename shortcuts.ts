@@ -62,6 +62,16 @@ const definitions: ShortcutActionDefinition[] = [
     order: 2,
   },
   {
+    id: 'toggleChatSidebar',
+    label: 'Toggle Chat Sidebar',
+    description: 'Collapse or expand the left chat sessions sidebar.',
+    category: 'chat',
+    supportsGlobal: false,
+    defaultApp: `${MOD_KEY}+B`,
+    allowWhenTyping: true,
+    order: 3,
+  },
+  {
     id: 'toggleLogsPanel',
     label: 'Toggle Logs Panel',
     description: 'Show or hide the diagnostic logs panel.',

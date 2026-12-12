@@ -31,6 +31,8 @@ import DefaultMessageSquareIcon from '../icons/MessageSquareIcon';
 import DefaultModelIcon from '../icons/ModelIcon';
 import DefaultMoonIcon from '../icons/MoonIcon';
 import DefaultPaletteIcon from '../icons/PaletteIcon';
+import DefaultPanelLeftCloseIcon from '../icons/PanelLeftCloseIcon';
+import DefaultPanelLeftOpenIcon from '../icons/PanelLeftOpenIcon';
 import DefaultPaperclipIcon from '../icons/PaperclipIcon';
 import DefaultPlayIcon from '../icons/PlayIcon';
 import DefaultPlusIcon from '../icons/PlusIcon';
@@ -86,6 +88,8 @@ export const defaultIconMap: IconMap = {
   model: DefaultModelIcon,
   moon: DefaultMoonIcon,
   palette: DefaultPaletteIcon,
+  panelLeftClose: DefaultPanelLeftCloseIcon,
+  panelLeftOpen: DefaultPanelLeftOpenIcon,
   paperclip: DefaultPaperclipIcon,
   play: DefaultPlayIcon,
   plus: DefaultPlusIcon,
